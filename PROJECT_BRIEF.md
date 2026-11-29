@@ -544,7 +544,7 @@ Details live in the linked sections; this list is so none are missed.
   step:
   > "Your connection isn't strong enough to reach iCloud right now, so some photos may not be
   > available to the app or may appear in low quality. Picks in 4 sets may change once your
-  > connection improves."
+  > connection improves — I'll update them automatically when it does."
   (the number counts sets where any photo was only a preview). **Wording rule:** never say
   the app is "guessing" — it isn't; the picks are just based on less detail for now. Rejected:
   warnings at every step (less effective than one clear message), a cloud badge on photos (not
