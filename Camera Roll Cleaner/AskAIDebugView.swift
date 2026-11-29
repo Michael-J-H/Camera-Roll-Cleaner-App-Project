@@ -398,6 +398,8 @@ private struct ModelResult: Identifiable {
 struct AISettingsView: View {
     @State private var isOn = AIJudgeSettings.isOn
     @State private var model = AIJudgeSettings.model
+    @State private var chatIsOn = AIJudgeSettings.chatIsOn
+    @State private var chatModel = AIJudgeSettings.chatModel
     private let hasKey = OpenRouterKey.load() != nil
 
     var body: some View {
@@ -409,30 +411,24 @@ struct AISettingsView: View {
                 Text("Right after each scan, every set with people is sent to the AI — only photos with nobody's eyes closed, at most the phone's top 10. Its pick becomes the ★. Off = the phone's pick, as before (what declining AI will look like).")
             }
             Section {
-                // Plain rows with a checkmark rather than a picker control.
-                ForEach(testModels) { option in
-                    Button {
-                        model = option.id
-                        AIJudgeSettings.model = option.id
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(option.id).font(.subheadline)
-                                Text(option.price).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if option.id == model {
-                                Image(systemName: "checkmark").foregroundStyle(.tint)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                modelRows(selected: model) { model = $0; AIJudgeSettings.model = $0 }
             } header: {
-                Text("Model")
+                Text("Judging model")
             } footer: {
                 Text("Applies from the next scan.")
+            }
+            Section {
+                Toggle("AI replies in the chat", isOn: $chatIsOn)
+                    .onChange(of: chatIsOn) { AIJudgeSettings.chatIsOn = chatIsOn }
+            } footer: {
+                Text("When the date reader can't understand a typed message, the AI answers instead of the fixed \"I couldn't pick out a date\" reply. It can only talk — no dates, scans or deleting. Off = the fixed replies (what declining AI will look like).")
+            }
+            Section {
+                modelRows(selected: chatModel) { chatModel = $0; AIJudgeSettings.chatModel = $0 }
+            } header: {
+                Text("Chat model")
+            } footer: {
+                Text("Applies to the next message.")
             }
             Section {
                 Text(hasKey ? "OpenRouter key saved on this phone." : "No OpenRouter key yet — add it on any set's Ask AI screen.")
@@ -441,6 +437,28 @@ struct AISettingsView: View {
         }
         .navigationTitle("AI (test)")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Plain rows with a checkmark rather than a picker control.
+    private func modelRows(selected: String, choose: @escaping (String) -> Void) -> some View {
+                ForEach(testModels) { option in
+                    Button {
+                        choose(option.id)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.id).font(.subheadline)
+                                Text(option.price).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if option.id == selected {
+                                Image(systemName: "checkmark").foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
     }
 }
 

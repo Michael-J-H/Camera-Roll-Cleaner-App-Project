@@ -4,8 +4,10 @@
 //
 //  Chat UI — guides the user through a greeting, picking a date range
 //  (typed or via calendar), confirming it, running the real on-device
-//  clustering engine, and showing a results summary. No AI involved yet —
-//  that's a later checklist item (see PROJECT_BRIEF.md).
+//  clustering engine, and showing a results summary. That flow is
+//  scripted. In debug builds, a typed message the date reader can't
+//  understand is answered by the AI instead of a fixed reply (no levers
+//  yet — it can talk but not act; see PROJECT_BRIEF.md).
 //
 
 import Combine
@@ -28,6 +30,8 @@ struct ChatMessage: Identifiable {
         case confirmationChoice                                     // "want me to go ahead?" Yes / Change dates
         case rangeChoice([DateInterval])                            // "which did you mean?" one button per reading
         case clusterResults(ClusteringResult, dateRange: DateInterval) // row of one photo per duplicate set
+        case aiReply(String, info: String?)                         // the AI's answer; info = testing details
+        case aiThinking                                             // shown while waiting for the AI
     }
 
     let id = UUID()
@@ -44,6 +48,8 @@ final class ChatViewModel: ObservableObject {
     @Published var draftText: String = ""
     @Published private(set) var stage: ConversationStage = .awaitingDateEntryMethod
     @Published var isShowingCalendar = false
+    /// Waiting for an AI reply — Send is paused so replies stay in order.
+    @Published private(set) var isAIThinking = false
     /// The range most recently read back to the user, so a follow-up like
     /// "a week earlier" has something to adjust.
     private var currentRange: DateInterval?
@@ -116,7 +122,7 @@ final class ChatViewModel: ObservableObject {
 
     func sendDraft() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !isAIThinking else { return }
         append(.user, .text(trimmed))
         draftText = ""
         handleTyped(trimmed)
@@ -162,18 +168,74 @@ final class ChatViewModel: ObservableObject {
             stage = .awaitingDateEntryMethod
 
         case .notUnderstood:
-            switch stage {
-            case .confirmingDates:
-                append(.assistant, .text("Just let me know — tap below, or type \"yes\" to go ahead. You can also type a different date range, or a change like \"a week earlier\"."))
-            case .showingResults:
-                append(.assistant, .text("That's everything from this scan. To look at a different stretch of time, just type a new date range — like \"November 2025\", \"last month\", or \"a week earlier\"."))
-            default:
-                append(.assistant, .text("I couldn't pick out a date there. Try something like \"Oct 1 to Oct 4, 2026\", \"October 2026\", or \"last month\" — or tap below to use the calendar instead."))
-                append(.assistant, .dateEntryChoice)
-                stage = .awaitingDateEntryMethod
-            }
+            #if DEBUG
+            if askAI() { return }
+            #endif
+            replyNotUnderstood()
         }
     }
+
+    /// The fixed reply when the date reader couldn't understand a message —
+    /// also what everyone gets without AI (switched off, no key, offline, or
+    /// a failed request): the app still works, it just only understands
+    /// dates.
+    private func replyNotUnderstood() {
+        switch stage {
+        case .confirmingDates:
+            append(.assistant, .text("Just let me know — tap below, or type \"yes\" to go ahead. You can also type a different date range, or a change like \"a week earlier\"."))
+        case .showingResults:
+            append(.assistant, .text("That's everything from this scan. To look at a different stretch of time, just type a new date range — like \"November 2025\", \"last month\", or \"a week earlier\"."))
+        default:
+            append(.assistant, .text("I couldn't pick out a date there. Try something like \"Oct 1 to Oct 4, 2026\", \"October 2026\", or \"last month\" — or tap below to use the calendar instead."))
+            append(.assistant, .dateEntryChoice)
+            stage = .awaitingDateEntryMethod
+        }
+    }
+
+    #if DEBUG
+    /// Hands the conversation to the AI for a reply. Returns false (so the
+    /// fixed reply is used) when AI chat is switched off or there's no key.
+    /// The AI only talks; the buttons stay the way to act, so before any
+    /// dates are chosen the date buttons are shown again after its reply.
+    private func askAI() -> Bool {
+        guard AIJudgeSettings.chatIsOn, let key = OpenRouterKey.load() else { return false }
+        let history: [(fromUser: Bool, text: String)] = messages.compactMap { message in
+            switch message.content {
+            case .text(let text): return (message.sender == .user, text)
+            case .aiReply(let text, _): return (false, text)
+            default: return nil
+            }
+        }
+        let askedAt = stage
+        let model = AIJudgeSettings.chatModel
+        let thinking = ChatMessage(sender: .assistant, content: .aiThinking)
+        messages.append(thinking)
+        isAIThinking = true
+
+        Task {
+            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history)
+            messages.removeAll { $0.id == thinking.id }
+            isAIThinking = false
+            switch result {
+            case .success(let reply):
+                let name = model.split(separator: "/").last.map(String.init) ?? model
+                let cost = reply.cost.map { " · $" + String(format: "%.5f", $0) } ?? ""
+                append(.assistant, .aiReply(reply.text, info: "Testing: \(name) · \(String(format: "%.1f", reply.seconds))s\(cost)"))
+                switch stage {
+                case .awaitingDateEntryMethod, .awaitingTypedDates, .awaitingPickedDates:
+                    append(.assistant, .dateEntryChoice)
+                    stage = .awaitingDateEntryMethod
+                default:
+                    break
+                }
+            case .failure(let error):
+                replyNotUnderstood()
+                append(.assistant, .aiReply("", info: "Testing: AI reply failed — \(error.message)"))
+            }
+        }
+        return true
+    }
+    #endif
 
     // MARK: - Flow
 
@@ -306,6 +368,22 @@ struct ChatBubbleView: View {
 
         case .clusterResults:
             EmptyView() // drawn by DuplicateSetsRow instead (see body)
+
+        case .aiReply(let text, let info):
+            VStack(alignment: .leading, spacing: 4) {
+                if !text.isEmpty { Text(text) }
+                #if DEBUG
+                if let info {
+                    Text(info)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                #endif
+            }
+
+        case .aiThinking:
+            ProgressView()
+                .accessibilityLabel("Thinking")
         }
     }
 }
@@ -649,7 +727,7 @@ struct ChatShellView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { isTyping = true }
                     Button("Send") { viewModel.sendDraft() }
-                        .disabled(viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isAIThinking)
                 }
                 .padding()
             }

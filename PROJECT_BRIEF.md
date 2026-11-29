@@ -348,7 +348,22 @@ record, not unmerged work.
       - **First milestone:** the scripted flow stays exactly as it is; the AI answers typed
         chat messages, through OpenRouter (debug-only, on the developer's phone), so
         different models can be tried for how well they talk and follow the rules. Uses
-        the OpenRouter key already saved in the Keychain.
+        the OpenRouter key already saved in the Keychain. **Built and tested on device** (Nov
+        2026, branch `ai-chat`; Haiku 5.5 ~1s and ~$0.00013 per reply — honest about not
+        acting, steered off-topic back, date phrases stayed scripted, fallback worked; little
+        difference between the models tried): a typed message goes to the AI only when the date reader can't
+        understand it; dates, "yes", "start over" and the buttons stay scripted. Before any
+        dates are chosen, the date buttons are shown again after the AI's reply (it can talk,
+        the buttons act). AI off, no key or a failed request → the old fixed reply (the
+        no-AI fallback). Send waits while the AI replies, so replies stay in order. The AI
+        gets: its instructions (`ChatAI` in `OpenRouterClient.swift` — what the app does,
+        that it can only talk and must never claim to act, never work out dates itself, no
+        invented facts or identifying people, 1–3 sentences, British/American English,
+        steer back from off-topic, kindness without pushing to delete), where the chat is
+        in words (no numbers), and the last 8 messages; replies capped at 300 tokens.
+        Testing aids: model, time and cost under each AI reply; AI settings has "AI replies
+        in the chat" on/off and its own chat model (separate from judging; default Haiku
+        5.5).
       - **Comparing models: a fixed list of messages,** like the date reader's 236 test phrases — every
         model gets the same messages and the replies are judged side by side (otherwise
         each model gets a different conversation and the comparison isn't fair). **Claude
