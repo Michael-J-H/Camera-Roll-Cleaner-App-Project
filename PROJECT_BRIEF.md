@@ -537,6 +537,22 @@ Details live in the linked sections; this list is so none are missed.
   sets stuck "being judged"); show the thumbnail first in the full-size viewer, then sharpen;
   no downloads inside the scan itself (B1); label the ★ "rough guess" when a set only has
   thumbnails. The single-download test is no longer needed.
+- **When a weak connection makes things worse, say why — it's iCloud, not the app (decided
+  Nov 2026, developer).** Not just for photos that fail outright: whenever quality drops
+  because a photo is stuck in iCloud, the app names the cause (iCloud plus a weak connection)
+  and what helps (a stronger connection, try again), so users don't conclude the app is bad.
+  Planned surfaces (not built): (1) full-size photo showing the small preview → a note "Low-
+  quality preview — the full photo is in iCloud and your connection isn't letting it
+  download" with Try again, and "Downloading from iCloud…" while a download is actually
+  progressing; (2) a small cloud badge in the review grid on preview-only photos; (3) the ★
+  in preview-only sets: "Rough guess — based on previews because of your connection";
+  (4) one chat line after a scan when it applies ("Your connection is having trouble reaching
+  iCloud, so some photos are low-quality previews. Picks in N sets are a rough guess. Try
+  again on a stronger connection."); (5) sets the AI couldn't judge because downloads failed
+  say "picked on the phone, from previews". Detection: from what actually happens (downloads
+  failing or timing out — the app already flags photos that wouldn't download), not only the
+  network status, since the train Wi-Fi looked connected while blocking iCloud. Wording
+  blames neither the app nor the user.
 - **Small on-phone copies are normal for users — design around them (Nov 2026).** Most
   iPhone users have "Optimise iPhone Storage" on, so many photos exist on the phone only as
   small copies (on the developer's phone, 79 of 136 photos, the smallest 120px). With the
