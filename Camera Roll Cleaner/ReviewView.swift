@@ -156,10 +156,15 @@ final class ReviewSession: ObservableObject {
     /// What the AI said about each set it judged — shown in the review so
     /// the developer can see its reasoning while testing.
     @Published private(set) var aiNotes: [UUID: String] = [:]
+    /// The judge's reason for each ★ it set (only where its pick was
+    /// applied) — what the chat AI uses to explain a pick.
+    private(set) var aiReasons: [UUID: String] = [:]
     /// Sets with people sent to the AI, and how many have come back.
     @Published private(set) var aiTotal = 0
     @Published private(set) var aiFinished = 0
     @Published private(set) var aiSpent: Double = 0
+    /// Sets the AI couldn't judge (offline, error) — the phone's pick stands.
+    @Published private(set) var aiFailed = 0
     /// Why judging didn't run at all (switched off, no key), if it didn't.
     @Published private(set) var aiSkippedReason: String?
 
@@ -208,16 +213,19 @@ final class ReviewSession: ObservableObject {
         guard let prepared = await OpenRouterClient.prepareImages(photos, longestSide: 1024),
               prepared.jpegs.count == photos.count else {
             aiNotes[set.id] = "AI: couldn't load the photos (iCloud?) — phone's pick kept."
+            aiFailed += 1
             return
         }
         let outcome = await OpenRouterClient.ask(model: model, key: key, images: prepared.jpegs, preference: "")
         switch outcome {
         case .failed(let message):
             aiNotes[set.id] = "AI failed — phone's pick kept. \(message)"
+            aiFailed += 1
         case .answered(let answer):
             aiSpent += answer.cost ?? 0
             guard let number = answer.photo, (1...photos.count).contains(number) else {
                 aiNotes[set.id] = "AI's answer couldn't be read — phone's pick kept. \(answer.reason)"
+                aiFailed += 1
                 return
             }
             let name = model.split(separator: "/").last.map(String.init) ?? model
@@ -226,11 +234,36 @@ final class ReviewSession: ObservableObject {
             // set: a choice, a delete or "done" means they're deciding.
             if isUntouched(set) {
                 aiPicks[set.id] = photos[number - 1].localIdentifier
+                aiReasons[set.id] = answer.reason
                 aiNotes[set.id] = "AI (\(name)) \(verdict): \(answer.reason)"
             } else {
                 aiNotes[set.id] = "AI (\(name)) \(verdict), not applied — you'd already started on this set. \(answer.reason)"
             }
         }
+    }
+
+    /// The facts the chat AI is given about this scan, in words. Sets are
+    /// numbered as the review shows them ("Set 3 of 20"), so the user and
+    /// the AI can talk about the same set. Only what the app knows: which
+    /// sets have people, and why each ★ was chosen — the judge's own reason
+    /// where it chose, otherwise that the phone chose.
+    func chatFacts(dateRange: String) -> String {
+        let shown = visibleSets
+        var lines = ["Latest scan: \(dateRange). \(shown.count) duplicate set\(shown.count == 1 ? "" : "s") on screen, numbered as in the review (\"Set 1 of \(shown.count)\")."]
+        var others = 0
+        for (index, set) in shown.enumerated() {
+            guard set.ranked.contains(where: { !$0.faceQualities.isEmpty }) else { others += 1; continue }
+            let why = aiReasons[set.id].map { "★ confirmed or chosen by the AI judge, who said: \($0)" }
+                ?? "★ chosen on the phone (the AI judge didn't change it, or didn't look at this set)."
+            lines.append("- Set \(index + 1): people, \(photos(in: set).count) photos. \(why)")
+        }
+        if others > 0 {
+            lines.append("- The other \(others) set\(others == 1 ? "" : "s") have no people: ★ chosen on the phone by Apple's photo-quality score (composition, lighting, subject), then sharpness.")
+        }
+        if aiFinished < aiTotal {
+            lines.append("Some sets with people are still being judged and aren't on screen yet.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func isUntouched(_ set: PhotoCluster) -> Bool {

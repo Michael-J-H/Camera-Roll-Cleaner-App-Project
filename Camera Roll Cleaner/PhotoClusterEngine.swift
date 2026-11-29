@@ -77,6 +77,9 @@ struct FailedAsset: Identifiable {
     let id = UUID()
     let asset: PHAsset
     let reason: String
+    /// The photo is stored in iCloud and couldn't be downloaded — so the
+    /// chat can say "check your connection" rather than "no duplicates".
+    var notDownloaded = false
 }
 
 struct ClusteringResult {
@@ -85,6 +88,16 @@ struct ClusteringResult {
     let singles: [ClusterCandidate]
     let nearMisses: [NearMissPair]
     let failedAssets: [FailedAsset]
+    /// How the photos were loaded (debug screen): the copy already on the
+    /// phone, or downloaded from iCloud.
+    var loadedFromPhone = 0
+    var downloaded = 0
+    /// Longest side, in pixels, of the copy each photo was checked on —
+    /// all photos, and just the ones only available as a small copy on the
+    /// phone — plus how many iOS flagged as lower-quality stand-ins.
+    var copySizes: [Int] = []
+    var smallCopySizes: [Int] = []
+    var degradedCopies = 0
 }
 
 nonisolated enum PhotoClusterEngine {
@@ -126,11 +139,24 @@ nonisolated enum PhotoClusterEngine {
 
         var candidates: [ClusterCandidate] = []
         var failedAssets: [FailedAsset] = []
+        var loadedFromPhone = 0
+        var downloaded = 0
+        var copySizes: [Int] = []
+        var smallCopySizes: [Int] = []
+        var degradedCopies = 0
         for asset in assets {
-            guard let image = await loadImage(for: asset, targetSize: workingImageSize) else {
-                failedAssets.append(FailedAsset(asset: asset, reason: "Could not load image data"))
+            let load = await loadImageExplained(for: asset, targetSize: workingImageSize)
+            guard let image = load.image else {
+                failedAssets.append(FailedAsset(asset: asset,
+                                                reason: "Could not load image data" + (load.error.map { ": \($0)" } ?? ""),
+                                                notDownloaded: load.notDownloaded))
                 continue
             }
+            if load.downloaded { downloaded += 1 } else { loadedFromPhone += 1 }
+            let size = Int(pixels(image))
+            copySizes.append(size)
+            if load.smallCopy { smallCopySizes.append(size) }
+            if load.degraded { degradedCopies += 1 }
             guard let cgImage = image.cgImage else {
                 failedAssets.append(FailedAsset(asset: asset, reason: "Loaded image had no underlying CGImage"))
                 continue
@@ -186,6 +212,7 @@ nonisolated enum PhotoClusterEngine {
             var blinkOrientation = upright
             if hasFaces,
                let detailedImage = await loadImage(for: asset, targetSize: faceDetailImageSize),
+               pixels(detailedImage) > pixels(image), // only if it's actually more detailed
                let detailed = detailedImage.cgImage {
                 let detailFaces = VNDetectFaceLandmarksRequest()
                 let detailQuality = VNDetectFaceCaptureQualityRequest()
@@ -245,7 +272,12 @@ nonisolated enum PhotoClusterEngine {
             duplicateClusters: duplicateClusters,
             singles: singles,
             nearMisses: nearMisses,
-            failedAssets: failedAssets
+            failedAssets: failedAssets,
+            loadedFromPhone: loadedFromPhone,
+            downloaded: downloaded,
+            copySizes: copySizes,
+            smallCopySizes: smallCopySizes,
+            degradedCopies: degradedCopies
         )
     }
 
@@ -328,17 +360,84 @@ nonisolated enum PhotoClusterEngine {
     }
 
     private static func loadImage(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {
+        await loadImageExplained(for: asset, targetSize: targetSize).image
+    }
+
+    /// The photo, plus iOS's reason when none comes back.
+    ///
+    /// With "Optimise iPhone Storage" on, full photos live in iCloud and iOS
+    /// keeps smaller copies on the phone. Scanning must work from those —
+    /// offline included (see the brief). Asking for full photos meant
+    /// downloading every one, and in Nov 2026 those downloads started failing
+    /// with PHPhotosErrorDomain error 3169 ("network connection error") for
+    /// 79–126 of 136 photos — in the old app version too, so it was iCloud,
+    /// not the code. A first fix retried failed downloads, which made scans
+    /// hang. Now:
+    /// 1. The copy on the phone is used if it's at least half the size asked
+    ///    for (the duplicate check asks for 512px, the face check 2048px).
+    /// 2. Otherwise one download is tried, given up after `downloadTimeout`.
+    /// 3. If that fails, a smaller copy on the phone still beats nothing —
+    ///    first in "high quality" mode, then in "fast" mode, which hands
+    ///    back whatever version is on the phone however small. (On device,
+    ///    79 photos failed both online and in Airplane Mode: "high quality"
+    ///    mode wouldn't settle for their small on-phone copy, though the app
+    ///    could show their thumbnails.)
+    private static func loadImageExplained(for asset: PHAsset, targetSize: CGSize) async -> (image: UIImage?, error: String?, notDownloaded: Bool, downloaded: Bool, smallCopy: Bool, degraded: Bool) {
+        let wanted = max(targetSize.width, targetSize.height)
+        let local = await requestImage(for: asset, targetSize: targetSize, allowNetwork: false, timeout: nil)
+        if let image = local.image, pixels(image) >= wanted / 2 {
+            return (image, nil, false, false, false, local.degraded)
+        }
+        let download = await requestImage(for: asset, targetSize: targetSize, allowNetwork: true, timeout: downloadTimeout)
+        if let image = download.image { return (image, nil, false, true, false, download.degraded) }
+        if let image = local.image { return (image, nil, false, false, true, local.degraded) }
+        let fast = await requestImage(for: asset, targetSize: targetSize, allowNetwork: false, timeout: nil, fast: true)
+        if let image = fast.image { return (image, nil, false, false, true, fast.degraded) }
+        return (nil, download.error, download.networkFailure, false, false, false)
+    }
+
+    private static let downloadTimeout: TimeInterval = 15
+
+    static func pixels(_ image: UIImage) -> CGFloat {
+        max(image.size.width, image.size.height) * image.scale
+    }
+
+    /// One request to Photos, optionally given up after `timeout` seconds.
+    /// `networkFailure` = it needed iCloud and the download failed, timed
+    /// out, or wasn't allowed.
+    private static func requestImage(for asset: PHAsset, targetSize: CGSize, allowNetwork: Bool, timeout: TimeInterval?, fast: Bool = false) async -> (image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool) {
         let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = true // photo may only exist in iCloud
-        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = allowNetwork
+        // Both modes give exactly one answer per request; "fast" settles for
+        // whatever version is quickest to hand, however small.
+        options.deliveryMode = fast ? .fastFormat : .highQualityFormat
         return await withCheckedContinuation { continuation in
-            PHImageManager.default().requestImage(
+            let once = ResumeOnce(continuation)
+            let requestID = PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: targetSize,
                 contentMode: .aspectFit,
                 options: options
-            ) { image, _ in
-                continuation.resume(returning: image)
+            ) { image, info in
+                guard image == nil else {
+                    // iOS flags a lower-quality stand-in as "degraded".
+                    once.resume((image, nil, false, (info?[PHImageResultIsDegradedKey] as? Bool) == true))
+                    return
+                }
+                let error = info?[PHImageErrorKey] as? NSError
+                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
+                let networkFailure = inCloud
+                    || (error?.domain == PHPhotosErrorDomain
+                        && [PHPhotosError.networkError.rawValue, PHPhotosError.networkAccessRequired.rawValue].contains(error?.code ?? 0))
+                let reason = error?.localizedDescription
+                    ?? ((info?[PHImageCancelledKey] as? Bool) == true ? "request cancelled" : inCloud ? "only in iCloud" : nil)
+                once.resume((nil, reason, networkFailure, false))
+            }
+            if let timeout {
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                    PHImageManager.default().cancelImageRequest(requestID)
+                    once.resume((nil, "download timed out after \(Int(timeout))s", true, false))
+                }
             }
         }
     }
@@ -490,6 +589,25 @@ nonisolated enum PhotoClusterEngine {
             if eyesOpen(a) != eyesOpen(b) { return eyesOpen(a) }
             return score(a) > score(b)
         }
+    }
+}
+
+/// Hands a photo request's answer back exactly once — whichever comes
+/// first, the answer or the timeout.
+nonisolated private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool), Never>?
+
+    init(_ continuation: CheckedContinuation<(image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool), Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: (image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool)) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }
 

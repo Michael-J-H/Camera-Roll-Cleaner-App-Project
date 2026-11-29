@@ -29,7 +29,7 @@ struct ChatMessage: Identifiable {
         case datePicker                                             // "Open calendar" button (the calendar itself is a sheet)
         case confirmationChoice                                     // "want me to go ahead?" Yes / Change dates
         case rangeChoice([DateInterval])                            // "which did you mean?" one button per reading
-        case clusterResults(ClusteringResult, dateRange: DateInterval) // row of one photo per duplicate set
+        case clusterResults(ClusteringResult, dateRange: DateInterval, review: ReviewSession) // row of one photo per duplicate set
         case aiReply(String, info: String?)                         // the AI's answer; info = testing details
         case aiThinking                                             // shown while waiting for the AI
     }
@@ -53,6 +53,10 @@ final class ChatViewModel: ObservableObject {
     /// The range most recently read back to the user, so a follow-up like
     /// "a week earlier" has something to adjust.
     private var currentRange: DateInterval?
+    /// The latest scan's review (its sets, ★ picks and the judge's reasons)
+    /// and dates — what the chat AI is told about when asked about picks.
+    private var latestReview: ReviewSession?
+    private var latestScanRange: DateInterval?
 
     init() {
         showGreeting()
@@ -199,13 +203,19 @@ final class ChatViewModel: ObservableObject {
     /// dates are chosen the date buttons are shown again after its reply.
     private func askAI() -> Bool {
         guard AIJudgeSettings.chatIsOn, let key = OpenRouterKey.load() else { return false }
+        // What the user typed and what the AI said, kept apart from the
+        // app's own scripted messages (see ChatAI.reply for why).
         let history: [(fromUser: Bool, text: String)] = messages.compactMap { message in
             switch message.content {
-            case .text(let text): return (message.sender == .user, text)
-            case .aiReply(let text, _): return (false, text)
+            case .text(let text) where message.sender == .user: return (true, text)
+            case .aiReply(let text, _) where !text.isEmpty: return (false, text)
             default: return nil
             }
         }
+        let appMessages: [String] = messages.compactMap { message in
+            if case .text(let text) = message.content, message.sender == .assistant { return text }
+            return nil
+        }.suffix(3)
         let askedAt = stage
         let model = AIJudgeSettings.chatModel
         let thinking = ChatMessage(sender: .assistant, content: .aiThinking)
@@ -213,12 +223,13 @@ final class ChatViewModel: ObservableObject {
         isAIThinking = true
 
         Task {
-            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history)
+            let facts = latestReview.flatMap { review in latestScanRange.map { review.chatFacts(dateRange: Self.describe($0)) } }
+            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, appMessages: appMessages, scanFacts: facts)
+            let name = model.split(separator: "/").last.map(String.init) ?? model
             messages.removeAll { $0.id == thinking.id }
             isAIThinking = false
             switch result {
             case .success(let reply):
-                let name = model.split(separator: "/").last.map(String.init) ?? model
                 let cost = reply.cost.map { " · $" + String(format: "%.5f", $0) } ?? ""
                 append(.assistant, .aiReply(reply.text, info: "Testing: \(name) · \(String(format: "%.1f", reply.seconds))s\(cost)"))
                 switch stage {
@@ -230,7 +241,7 @@ final class ChatViewModel: ObservableObject {
                 }
             case .failure(let error):
                 replyNotUnderstood()
-                append(.assistant, .aiReply("", info: "Testing: AI reply failed — \(error.message)"))
+                append(.assistant, .aiReply("", info: "Testing: \(name) reply failed — \(error.message)"))
             }
         }
         return true
@@ -259,15 +270,41 @@ final class ChatViewModel: ObservableObject {
 
         stage = .showingResults
         let formatted = Self.describe(interval)
+        // Photos that couldn't be checked must be said out loud: a scan once
+        // reported "no duplicates" when 126 of 136 photos simply hadn't
+        // downloaded from iCloud.
+        let notDownloaded = result.failedAssets.filter(\.notDownloaded).count
+        let unreadable = result.failedAssets.count - notDownloaded
+        var missed: [String] = []
+        if notDownloaded > 0 {
+            missed.append("\(notDownloaded) photo\(notDownloaded == 1 ? " is" : "s are") stored in iCloud and wouldn't download")
+        }
+        if unreadable > 0 {
+            missed.append("\(unreadable) photo\(unreadable == 1 ? "" : "s") couldn't be read")
+        }
+        let missedNote = missed.isEmpty ? nil : missed.joined(separator: ", and ")
+            + ", so \(result.failedAssets.count == 1 ? "it wasn't" : "they weren't") checked."
+            + (notDownloaded > 0 ? " Check your connection and scan again to include them." : "")
+
         if result.duplicateClusters.isEmpty {
-            append(.assistant, .text("I looked through \(result.totalScanned) photos from \(formatted) and didn't find any duplicates."))
+            if let missedNote {
+                append(.assistant, .text("I looked through \(result.totalScanned) photos from \(formatted). \(missedNote.prefix(1).uppercased() + missedNote.dropFirst()) I didn't find duplicates among the rest."))
+            } else {
+                append(.assistant, .text("I looked through \(result.totalScanned) photos from \(formatted) and didn't find any duplicates."))
+            }
         } else {
             append(.assistant, .text("""
             I looked through \(result.totalScanned) photos from \(formatted) and found \
             \(result.duplicateClusters.count) set\(result.duplicateClusters.count == 1 ? "" : "s") of duplicates. \
             Here's my top pick from each — tap a set to see all its shots and whether you agree.
             """))
-            append(.assistant, .clusterResults(result, dateRange: interval))
+            let review = ReviewSession(sets: result.duplicateClusters)
+            latestReview = review
+            latestScanRange = interval
+            append(.assistant, .clusterResults(result, dateRange: interval, review: review))
+            if let missedNote {
+                append(.assistant, .text("Heads up: " + missedNote))
+            }
         }
     }
 
@@ -307,8 +344,8 @@ struct ChatBubbleView: View {
     var body: some View {
         // Scan results are photos, shown full width like images in a chat
         // app rather than squeezed into a grey bubble.
-        if case .clusterResults(let result, _) = message.content {
-            DuplicateSetsRow(result: result)
+        if case .clusterResults(let result, _, let review) = message.content {
+            DuplicateSetsRow(result: result, review: review)
         } else {
             bubble
         }

@@ -350,8 +350,11 @@ record, not unmerged work.
         different models can be tried for how well they talk and follow the rules. Uses
         the OpenRouter key already saved in the Keychain. **Built and tested on device** (Nov
         2026, branch `ai-chat`; Haiku 5.5 ~1s and ~$0.00013 per reply — honest about not
-        acting, steered off-topic back, date phrases stayed scripted, fallback worked; little
-        difference between the models tried): a typed message goes to the AI only when the date reader can't
+        acting, steered off-topic back, date phrases stayed scripted, fallback worked. **Only
+        Haiku has answered in the chat so far** — the models switched during testing were the
+        *judging* model (Haiku, Sonnet 5.5, GPT-6 Luna Pro: 3 people sets for $0.0012 /
+        $0.0193 / $0.0020, little difference), not the separate Chat model setting; a chat
+        model comparison is still to do): a typed message goes to the AI only when the date reader can't
         understand it; dates, "yes", "start over" and the buttons stay scripted. Before any
         dates are chosen, the date buttons are shown again after the AI's reply (it can talk,
         the buttons act). AI off, no key or a failed request → the old fixed reply (the
@@ -360,7 +363,33 @@ record, not unmerged work.
         that it can only talk and must never claim to act, never work out dates itself, no
         invented facts or identifying people, 1–3 sentences, British/American English,
         steer back from off-topic, kindness without pushing to delete), where the chat is
-        in words (no numbers), and the last 8 messages; replies capped at 300 tokens.
+        in words (no numbers), and the last 8 messages. **Fixes after testing (not yet tested on
+        device):** "Why did you pick that one?" came back as an empty reply twice — likely a
+        model that thinks before answering used up the 300-token cap — so the cap is now 1,000
+        (a cost ceiling only; the instructions keep replies short) and a failure note names
+        the model and says if the allowance ran out. Replies ran to 5–6 sentences against
+        "one to three", so the instruction is now "at most three short sentences, about 50
+        words; don't re-explain the whole app unless asked" (better on device, still long at
+        times).
+        **"Why did you pick that one?" made the AI apologise for a mistake it hadn't made**
+        (on device). Cause — a bug in what it was sent: the app's own scripted messages ("I
+        found 4 sets… here's my top pick") were passed as if the AI had written them, so its
+        honesty rule made it disown them. **Fix (not yet tested on device):** only the user's
+        messages and the AI's own replies go as conversation; the app's last 3 messages go
+        separately, labelled as the app's, with "you didn't write these — never apologise for
+        them". **The chat AI is still disconnected from the photos:** it doesn't know which
+        photos got the ★ or why (the judge is a separate call with no shared memory), so it
+        can't explain a specific pick. **Connected (Nov 2026, not yet tested on device) — the
+        "explain a pick" step:** with each message after a scan, the chat AI now gets the
+        latest scan's facts (`ReviewSession.chatFacts`): sets numbered as in the review ("Set
+        3 of 20"), which have people, and for each people set the judge's own reason for its
+        ★ (or that the phone chose); one line for the sets without people. Its instructions
+        now explain how the ★ is chosen (phone, then the judge for people sets), tell it to
+        answer "why this one?" from those facts, and to ask which set number when it's
+        unclear. It still never sees the photos. The chat now owns each scan's review data
+        (`ChatViewModel` creates the `ReviewSession`; the photo row only shows it), so it can
+        read the judge's reasons. Adds roughly 50–100 words to each request — a fraction of a
+        hundredth of a cent on Haiku.
         Testing aids: model, time and cost under each AI reply; AI settings has "AI replies
         in the chat" on/off and its own chat model (separate from judging; default Haiku
         5.5).
@@ -459,6 +488,83 @@ Details live in the linked sections; this list is so none are missed.
       by decision (see Decision Log).
 
 ## Decision log
+- **Scanning must work from the copies on the phone, not iCloud downloads (Nov 2026; fix not
+  yet tested on device).** With "Optimise iPhone Storage" on, full photos live in iCloud and
+  iOS keeps smaller copies on the phone. The scan used to ask for each photo in a way that
+  downloaded it from iCloud. In Nov 2026 those downloads started failing: 79–126 of 136
+  photos with PHPhotosErrorDomain error **3169**, Apple's "failed due to a network
+  connection error" (looked up in the SDK's `PHError.h`), so a range that had found 28 sets
+  found 0–7, and the chat said "didn't find any duplicates". **It was iCloud, not the code:**
+  the last saved version, from before that day's changes, failed the same way (79 failed, 7
+  sets). The phone had 28 GB free, full photo access, mobile data allowed for Photos, and
+  was on Wi-Fi; the photos opened fine in the Photos app (which downloads one at a time). A
+  first fix retried failed downloads, which made scans hang; replaced by
+  (`PhotoClusterEngine.loadImageExplained`):
+  1. **The copy on the phone is used** if it's at least half the size asked for (512px for
+     the duplicate check, 2048px for the face check) — no download, works offline.
+  2. Otherwise **one download**, given up after 15 seconds.
+  3. If that fails, a smaller copy on the phone still beats nothing — asked for first in
+     "high quality" mode, then in Apple's "fast" mode, which hands back whatever version is
+     on the phone however small. (Steps 1–2 alone, tested on device: online and in
+     Airplane Mode alike, 7 sets and the same 79 photos failing — "high quality" mode won't
+     settle for their small on-phone copy, though the app shows their thumbnails. The fast
+     fallback is not yet tested.) The face check only redoes its work on a larger copy if
+     it really is larger than the 512px one already loaded.
+  The chat now says how many photos weren't checked and why ("79 photos are stored in
+  iCloud and wouldn't download… check your connection and scan again") instead of "no
+  duplicates", and the debug screen shows each failure's reason plus counts: loaded from
+  phone / downloaded / small copies used (and the smallest one's size) / couldn't load. In
+  Airplane Mode the AI judging fails, as designed, and the phone's picks stand; the testing
+  line under the photo row now says how many judgments failed instead of "judged 4 sets".
+  **Comparison test:** Settings → Photos → "Download and Keep Originals" puts full photos on
+  the phone; if that brings back ~28 sets, the grouping code is fine and any shortfall with
+  "Optimise" on comes from the small copies. **To check:** the Sep 26 – Oct 4, 2025 range should
+  come back as about 28 sets, mostly "loaded from phone"; and whether on-phone copies change
+  the grouping.
+- **Root cause of the Nov 2026 scan failures: the FlixTrain Wi-Fi.** The developer was on a
+  train's Wi-Fi, which blocked or limited iCloud photo downloads while normal browsing worked —
+  Apple's own Photos app showed "Unable to Download Photo" on the same photos, and iCloud
+  status was all green. On home Wi-Fi the same range came straight back: 136 photos all at
+  512px from the phone (iOS had restored full copies in the background), **28 sets**, normal
+  face scores (0.55–0.73), and the AI judged 11 of 11 people sets ($0.0057). Neither the phone,
+  iCloud nor the app's code was at fault. **Lesson:** when downloads fail, ask what network
+  the phone is on first (train, hotel, café Wi-Fi). **Why the day still mattered:** users will
+  hit exactly this, and it showed how the app behaves there — the scan now works from the
+  copies on the phone (26 of 28 sets even on 120px thumbnails, offline included), and says
+  honestly when photos couldn't be checked. **Still to do** (proposed, not built): time limits
+  on every photo request — the full-size viewer, the review grid and the AI judge still wait
+  forever on a stuck download (on the train: endless spinner, thumbnails going grey, people
+  sets stuck "being judged"); show the thumbnail first in the full-size viewer, then sharpen;
+  no downloads inside the scan itself (B1); label the ★ "rough guess" when a set only has
+  thumbnails. The single-download test is no longer needed.
+- **Small on-phone copies are normal for users — design around them (Nov 2026).** Most
+  iPhone users have "Optimise iPhone Storage" on, so many photos exist on the phone only as
+  small copies (on the developer's phone, 79 of 136 photos, the smallest 120px). With the
+  "fast" fallback, all 136 loaded from the phone with no downloads and the range found **26
+  of the original 28 sets** — the 2 lost are likely pairs near the 0.45 similarity cut-off
+  whose small copies give blurrier fingerprints (check Near Misses for pairs failing only on
+  similarity). AI judging still failed for 3 of 7 people sets online, because the judge
+  downloads 1024px copies and those downloads fail. What small copies mean: grouping mostly
+  fine; the ★ pick for sets without people (sharpness, aesthetics) probably somewhat weaker;
+  **faces and blinks unreadable when tiny** — the real concern.
+  **Plan agreed with Browser Claude's review (Nov 2026), measure first:**
+  - *Step 1 (built, not yet run):* the debug screen shows copy sizes (min / typical / max)
+    for all photos and for the small copies, plus how many iOS flagged as lower-quality
+    stand-ins ("degraded"). Run the range on Wi-Fi and in Airplane Mode, compare with 28.
+  - *Step 2, thresholds set from those numbers:* **B1** grouping never downloads — use any
+    on-phone copy above a fixed minimum (starting idea ~300px short side, to be set from the
+    data), below it the photo counts as "not checked"; **B2** the face/blink check judges
+    reliability by each face's pixel size (starting idea ~80–100px wide), marking small faces
+    "unsure" for the AI judge rather than trusting a weak result; **B3** after grouping, and
+    only online, download larger copies just for photos in sets with people — one shared pass
+    feeding both the face check and the AI judge; **B4** at most 2–3 downloads at a time
+    across the whole app (the AI judging ran 5 sets in parallel, plus older scans' judging),
+    each with a timeout that actively cancels it. Keep the honest "not checked" message; no
+    "thorough scan" button for now.
+  - Facts confirmed for the review: the scan uses `requestImage(targetSize:)` (not the
+    original file); grouping is Vision feature prints at 512px plus 60s / 100m, and the same
+    copy feeds sharpness and the aesthetics score; offline had never been tested before Nov
+    2026 — earlier scans likely worked only because larger copies happened to be on the phone.
 - **Apple's Moments API rejected as a session-grouping signal.** Checked
   `PHAssetCollection.fetchMoments` (the grouping behind the Photos app's old "Moments"
   view) as a possible way to help group/cross-check photos. Rejected after testing against

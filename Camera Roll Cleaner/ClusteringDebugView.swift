@@ -38,6 +38,12 @@ struct ClusteringDebugView: View {
                     LabeledContent("Photos scanned", value: "\(result.totalScanned)")
                     LabeledContent("Duplicate clusters", value: "\(result.duplicateClusters.count)")
                     LabeledContent("Singles excluded", value: "\(result.singles.count)")
+                    LabeledContent("Loaded from phone", value: "\(result.loadedFromPhone)")
+                    LabeledContent("Downloaded from iCloud", value: "\(result.downloaded)")
+                    LabeledContent("Copy sizes, all photos", value: Self.spread(result.copySizes))
+                    LabeledContent("Small copies used", value: "\(result.smallCopySizes.count)" + (result.smallCopySizes.isEmpty ? "" : " — " + Self.spread(result.smallCopySizes)))
+                    LabeledContent("Lower-quality stand-ins", value: "\(result.degradedCopies)")
+                    LabeledContent("Couldn't load", value: "\(result.failedAssets.filter { $0.reason.hasPrefix("Could not load") }.count)")
                 }
 
                 Section("Duplicate Clusters") {
@@ -163,6 +169,13 @@ struct ClusteringDebugView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    /// "min 120 · typical 340 · max 512 px" — typical is the middle value.
+    static func spread(_ sizes: [Int]) -> String {
+        guard !sizes.isEmpty else { return "—" }
+        let sorted = sizes.sorted()
+        return "min \(sorted.first!) · typical \(sorted[sorted.count / 2]) · max \(sorted.last!) px"
     }
 }
 

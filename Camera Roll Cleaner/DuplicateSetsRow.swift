@@ -30,9 +30,10 @@ struct DuplicateSetsRow: View {
 
     private let side: CGFloat = 96
     @Environment(\.displayScale) private var displayScale
-    /// Keep/Delete choices for this scan — kept here so closing and
-    /// reopening the review doesn't lose them.
-    @StateObject private var review: ReviewSession
+    /// Keep/Delete choices and the AI's picks for this scan. Owned by the
+    /// chat (ChatViewModel), which also reads the picks' reasons for the
+    /// chat AI; closing and reopening the review doesn't lose anything.
+    @ObservedObject var review: ReviewSession
     @State private var openAt: ReviewStart?
 
     private struct ReviewStart: Identifiable {
@@ -40,10 +41,6 @@ struct DuplicateSetsRow: View {
         var id: Int { index }
     }
 
-    init(result: ClusteringResult) {
-        self.result = result
-        _review = StateObject(wrappedValue: ReviewSession(sets: result.duplicateClusters))
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -147,7 +144,9 @@ struct DuplicateSetsRow: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         } else if review.aiTotal > 0 {
-            Text("Testing: \(AIJudgeSettings.model) judged \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people · $\(String(format: "%.4f", review.aiSpent))")
+            let judged = review.aiTotal - review.aiFailed
+            let failed = review.aiFailed > 0 ? " · \(review.aiFailed) failed (offline?), phone's pick kept" : ""
+            Text("Testing: \(AIJudgeSettings.model) judged \(judged) of \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people\(failed) · $\(String(format: "%.4f", review.aiSpent))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

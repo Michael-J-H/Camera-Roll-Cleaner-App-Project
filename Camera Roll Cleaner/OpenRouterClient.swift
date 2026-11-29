@@ -383,6 +383,13 @@ enum ChatAI {
         }
     }
 
+    private static func instructions(situation: String, appMessages: [String], scanFacts: String?) -> String {
+        let shown = appMessages.isEmpty ? "" : "\n\nWhat the app itself (not you) has said most recently, oldest first:\n"
+            + appMessages.map { "- \($0)" }.joined(separator: "\n")
+        let facts = scanFacts.map { "\n\nScan facts (from the app — accurate):\n\($0)" } ?? ""
+        return instructions(situation: situation) + shown + facts
+    }
+
     private static func instructions(situation: String) -> String {
         """
         You are the assistant inside Camera Roll Cleaner, an iPhone app that helps people clear \
@@ -405,11 +412,30 @@ enum ChatAI {
         ("my birthday", "when we went to Cornwall"), ask them to type the dates in plain words or \
         tap "Use my calendar".
 
-        Facts: don't state numbers, dates or details about their photos or the screen unless \
-        they appear in this conversation. If you don't know, say so. Never identify people in \
-        photos.
+        How the ★ top pick is chosen: on the phone, photos where anyone's eyes are closed go \
+        last; in sets with people, Apple's face-quality score (pose, expression, focus) decides, \
+        then composition; in other sets, Apple's photo-quality score (composition, lighting, \
+        subject), then sharpness. Then, in sets with people, an AI judge looks at the best shots \
+        and keeps the phone's pick unless it's clearly bad. You are not that judge, but its \
+        reasons are in the scan facts below when there are any.
 
-        Style: one to three short sentences, warm and plain. Match the user's spelling (British \
+        Explaining picks: when asked why a photo was picked, answer from the scan facts — the \
+        judge's reason for that set, or how the phone chooses. If it's unclear which set they \
+        mean and more than one could fit, ask which set number (shown at the top of the review \
+        as "Set 3 of 20"). You can't see the photos, so don't describe anything beyond what the \
+        facts say.
+
+        Facts: don't state numbers, dates or details about their photos or the screen unless \
+        they appear in this conversation or the scan facts. If you don't know, say so. Never \
+        identify people in photos.
+
+        The app's own messages: the app shows scripted messages of its own (greetings, date \
+        confirmations, scan results, "my top pick"). They're listed below when there are any. \
+        You didn't write them and didn't do what they describe — the app did. Never apologise \
+        for them or call them mistakes; you can refer to them as what the app found.
+
+        Style: at most three short sentences — about 50 words — warm and plain. Answer what \
+        was asked; don't re-explain how the whole app works unless they ask. Match the user's spelling (British \
         or American), and understand British wording like fortnight, bank holiday, half term, \
         sort out, rubbish and cheers. Keep to their photos: answer small talk briefly, then \
         steer back gently. No essays, lists, code or unrelated tasks. If someone is sad or \
@@ -423,15 +449,26 @@ enum ChatAI {
     /// One reply. `history` is the recent conversation, oldest first, as
     /// (fromUser, text) — only the last few messages are sent, so a long
     /// chat doesn't grow the cost of every reply.
-    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)]) async -> Result<Reply, ChatError> {
-        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage))]]
+    /// `history` holds only what the user typed and what the AI replied.
+    /// The app's own scripted messages go separately (`appMessages`),
+    /// labelled as the app's: sent as if the AI had written them, it read
+    /// "I found 4 sets… my top pick" as its own words, decided it had made
+    /// that up, and apologised (found on device).
+    /// `scanFacts`: the latest scan's sets and why each ★ was chosen (see
+    /// ReviewSession.chatFacts), so the AI can explain a pick.
+    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)], appMessages: [String], scanFacts: String?) async -> Result<Reply, ChatError> {
+        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage), appMessages: appMessages, scanFacts: scanFacts)]]
         for item in history.suffix(8) {
             messages.append(["role": item.fromUser ? "user" : "assistant", "content": item.text])
         }
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
-            "max_tokens": 300, // short replies only — also caps the cost of each one
+            // A ceiling on cost, not the way replies are kept short (the
+            // instructions do that). It was 300, but models that think before
+            // answering count that thinking against it, and some used it all
+            // up with nothing left for the reply ("empty reply" on device).
+            "max_tokens": 1000,
         ]
         if model.hasPrefix("anthropic/") { body["provider"] = ["only": ["anthropic"]] }
 
@@ -449,9 +486,15 @@ enum ChatAI {
             if let error = json["error"] as? [String: Any] {
                 return .failure(ChatError(message: error["message"] as? String ?? "unknown error"))
             }
-            let message = ((json["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]) ?? [:]
+            let choice = (json["choices"] as? [[String: Any]])?.first ?? [:]
+            let message = choice["message"] as? [String: Any] ?? [:]
             let text = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return .failure(ChatError(message: "empty reply")) }
+            guard !text.isEmpty else {
+                let finish = choice["finish_reason"] as? String ?? "unknown"
+                return .failure(ChatError(message: finish == "length"
+                    ? "empty reply — used its whole allowance (probably on thinking)"
+                    : "empty reply (finish reason: \(finish))"))
+            }
             let cost = ((json["usage"] as? [String: Any])?["cost"] as? NSNumber)?.doubleValue
             return .success(Reply(text: text, seconds: Date().timeIntervalSince(start), cost: cost))
         } catch {
