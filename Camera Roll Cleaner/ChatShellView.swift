@@ -299,6 +299,12 @@ final class ChatViewModel: ObservableObject {
             Here's my top pick from each — tap a set to see all its shots and whether you agree.
             """))
             let review = ReviewSession(sets: result.duplicateClusters)
+            // The one message about a weak connection (and the follow-up
+            // when it recovers) comes from the review session, which is
+            // the part that notices downloads failing.
+            review.onNotice = { [weak self] message in
+                self?.append(.assistant, .text(message))
+            }
             latestReview = review
             latestScanRange = interval
             append(.assistant, .clusterResults(result, dateRange: interval, review: review))
@@ -737,6 +743,16 @@ struct ChatShellView: View {
                     .onChange(of: viewModel.messages.count) { _, _ in
                         guard let lastID = viewModel.messages.last?.id else { return }
                         withAnimation { scrollProxy.scrollTo(lastID, anchor: .bottom) }
+                        // Again once the layout has settled: when a message
+                        // arrives while something above it changes size (the
+                        // connection message lands as the status line under
+                        // the photo row shrinks), the first scroll can stop
+                        // short and leave it below the screen — on device it
+                        // stayed hidden until something else moved the chat.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            guard viewModel.messages.last?.id == lastID else { return }
+                            withAnimation { scrollProxy.scrollTo(lastID, anchor: .bottom) }
+                        }
                     }
                 }
 

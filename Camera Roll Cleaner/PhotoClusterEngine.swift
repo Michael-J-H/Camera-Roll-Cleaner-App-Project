@@ -38,6 +38,11 @@ struct ClusterCandidate {
     let aestheticsScore: Double?
     let creationDate: Date?
     let location: CLLocation?
+    /// Judged on a small copy only — the phone had no larger one and the
+    /// scan never downloads. Fine for grouping; faces and sharpness can't be
+    /// read properly, so ReviewSession re-checks it once the full photo can
+    /// be downloaded (PhotoClusterEngine.upgraded).
+    var isPreviewOnly = false
 }
 
 struct PhotoCluster: Identifiable {
@@ -140,51 +145,36 @@ nonisolated enum PhotoClusterEngine {
         var candidates: [ClusterCandidate] = []
         var failedAssets: [FailedAsset] = []
         var loadedFromPhone = 0
-        var downloaded = 0
+        let downloaded = 0 // the scan never downloads (kept for the debug screen)
         var copySizes: [Int] = []
         var smallCopySizes: [Int] = []
         var degradedCopies = 0
         for asset in assets {
-            let load = await loadImageExplained(for: asset, targetSize: workingImageSize)
-            guard let image = load.image else {
-                failedAssets.append(FailedAsset(asset: asset,
-                                                reason: "Could not load image data" + (load.error.map { ": \($0)" } ?? ""),
-                                                notDownloaded: load.notDownloaded))
+            // Only the copies already on the phone — the scan never downloads
+            // (see PhotoLoading), so it's quick and works offline. Photos that
+            // only had a small copy get re-checked afterwards, once their full
+            // version can be downloaded.
+            let load = await PhotoLoading.onPhone(asset, targetSize: workingImageSize)
+            guard let image = load.image, let cgImage = image.cgImage else {
+                failedAssets.append(FailedAsset(asset: asset, reason: "Could not load image data from the phone"))
                 continue
             }
-            if load.downloaded { downloaded += 1 } else { loadedFromPhone += 1 }
-            let size = Int(pixels(image))
+            loadedFromPhone += 1
+            let size = Int(PhotoLoading.pixels(image))
             copySizes.append(size)
-            if load.smallCopy { smallCopySizes.append(size) }
+            if load.small { smallCopySizes.append(size) }
             if load.degraded { degradedCopies += 1 }
-            guard let cgImage = image.cgImage else {
-                failedAssets.append(FailedAsset(asset: asset, reason: "Loaded image had no underlying CGImage"))
-                continue
-            }
 
-            // One handler, two requests — cheaper than decoding the image twice.
             // NOTE: VNGenerateImageFeaturePrintRequest needs real device hardware
             // (the Neural Engine) — it fails on the iOS Simulator with "Failed to
             // create espresso context", a known Apple platform limitation, not a
             // bug in this code. This has to be tested on a real iPhone.
-            //
-            // ORIENTATION: iPhone photos are often stored sideways plus a
-            // "rotate when displaying" tag, which `cgImage` drops. The
-            // quality checks below are given that tag, so they see the
-            // photo upright — without it, portrait photos were judged lying
-            // on their side, which made the aesthetics score favour the
-            // landscape shot of the same scene and likely hurt face checks.
-            // The grouping (feature print) still runs WITHOUT the tag, as it
-            // always has, so which photos count as duplicates is unchanged;
-            // fixing it there too is a separate, deliberately tested change.
+            // The grouping (feature print) runs WITHOUT the photo's "rotate
+            // when displaying" tag, as it always has, so which photos count as
+            // duplicates is unchanged; the quality checks get the tag (scores).
             let featurePrintRequest = VNGenerateImageFeaturePrintRequest()
-            let faceRequest = VNDetectFaceLandmarksRequest()
-            let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
-            let upright = CGImagePropertyOrientation(image.imageOrientation)
             do {
                 try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([featurePrintRequest])
-                try VNImageRequestHandler(cgImage: cgImage, orientation: upright, options: [:])
-                    .perform([faceRequest, faceQualityRequest])
             } catch {
                 failedAssets.append(FailedAsset(asset: asset, reason: "Vision request failed: \(error.localizedDescription)"))
                 print("[Clustering] Vision failed for \(asset.localIdentifier): \(error)")
@@ -195,49 +185,22 @@ nonisolated enum PhotoClusterEngine {
                 continue
             }
 
-            // Apple's aesthetics score, run on its own so that if it fails
-            // the photo still gets grouped — it just has no score.
-            let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
-            try? VNImageRequestHandler(cgImage: cgImage, orientation: upright, options: [:]).perform([aestheticsRequest])
-            let aestheticsScore = aestheticsRequest.results?.first.map { Double($0.overallScore) }
-
-            // Faces found: judge them again on a larger copy (see
-            // faceDetailImageSize). If that fails for any reason, keep the
-            // small-image results rather than dropping the photo.
-            var faceResults = faceRequest.results
-            var faceQualityResults = faceQualityRequest.results
-            let hasFaces = !(faceResults ?? []).isEmpty
-            // Blinks are checked on the same larger copy when there is one.
-            var blinkImage = cgImage
-            var blinkOrientation = upright
-            if hasFaces,
-               let detailedImage = await loadImage(for: asset, targetSize: faceDetailImageSize),
-               pixels(detailedImage) > pixels(image), // only if it's actually more detailed
-               let detailed = detailedImage.cgImage {
-                let detailFaces = VNDetectFaceLandmarksRequest()
-                let detailQuality = VNDetectFaceCaptureQualityRequest()
-                let detailUpright = CGImagePropertyOrientation(detailedImage.imageOrientation)
-                if (try? VNImageRequestHandler(cgImage: detailed, orientation: detailUpright, options: [:])
-                    .perform([detailFaces, detailQuality])) != nil {
-                    faceResults = detailFaces.results
-                    faceQualityResults = detailQuality.results
-                }
-                blinkImage = detailed
-                blinkOrientation = detailUpright
+            // Faces get a closer look on a larger copy — if the phone has one.
+            let s = await scores(for: image) {
+                let detail = await PhotoLoading.onPhone(asset, targetSize: faceDetailImageSize)
+                return detail.small ? nil : detail.image
             }
-            // Only photos where Vision found faces are checked for blinks.
-            let blinkCheck = hasFaces ? PhotoQualityScorer.blinkCheck(in: blinkImage, orientation: blinkOrientation) : nil
-
             candidates.append(
                 ClusterCandidate(
                     asset: asset,
                     featurePrint: featurePrint,
-                    sharpness: PhotoQualityScorer.sharpnessScore(for: image),
-                    blinkCheck: blinkCheck,
-                    faceQualities: (faceQualityResults ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) },
-                    aestheticsScore: aestheticsScore,
+                    sharpness: s.sharpness,
+                    blinkCheck: s.blinkCheck,
+                    faceQualities: s.faceQualities,
+                    aestheticsScore: s.aesthetics,
                     creationDate: asset.creationDate,
-                    location: asset.location
+                    location: asset.location,
+                    isPreviewOnly: load.small || (s.hasFaces && !s.gotDetail)
                 )
             )
         }
@@ -359,87 +322,107 @@ nonisolated enum PhotoClusterEngine {
         return assets
     }
 
-    private static func loadImage(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {
-        await loadImageExplained(for: asset, targetSize: targetSize).image
+    /// The quality checks behind the ★ ranking, for one photo.
+    struct Scores {
+        var sharpness: Double
+        var aesthetics: Double?
+        var faceQualities: [Double]
+        var blinkCheck: BlinkCheck?
+        var hasFaces: Bool
+        /// Faces were judged on the larger copy (faceDetailImageSize).
+        var gotDetail: Bool
     }
 
-    /// The photo, plus iOS's reason when none comes back.
+    /// Runs the quality checks on `image`, the photo the right way up.
+    /// Photos with faces get their faces judged again on a larger copy from
+    /// `loadDetail` (nil = none available: the faces keep their results from
+    /// `image`).
     ///
-    /// With "Optimise iPhone Storage" on, full photos live in iCloud and iOS
-    /// keeps smaller copies on the phone. Scanning must work from those —
-    /// offline included (see the brief). Asking for full photos meant
-    /// downloading every one, and in Nov 2026 those downloads started failing
-    /// with PHPhotosErrorDomain error 3169 ("network connection error") for
-    /// 79–126 of 136 photos — in the old app version too, so it was iCloud,
-    /// not the code. A first fix retried failed downloads, which made scans
-    /// hang. Now:
-    /// 1. The copy on the phone is used if it's at least half the size asked
-    ///    for (the duplicate check asks for 512px, the face check 2048px).
-    /// 2. Otherwise one download is tried, given up after `downloadTimeout`.
-    /// 3. If that fails, a smaller copy on the phone still beats nothing —
-    ///    first in "high quality" mode, then in "fast" mode, which hands
-    ///    back whatever version is on the phone however small. (On device,
-    ///    79 photos failed both online and in Airplane Mode: "high quality"
-    ///    mode wouldn't settle for their small on-phone copy, though the app
-    ///    could show their thumbnails.)
-    private static func loadImageExplained(for asset: PHAsset, targetSize: CGSize) async -> (image: UIImage?, error: String?, notDownloaded: Bool, downloaded: Bool, smallCopy: Bool, degraded: Bool) {
-        let wanted = max(targetSize.width, targetSize.height)
-        let local = await requestImage(for: asset, targetSize: targetSize, allowNetwork: false, timeout: nil)
-        if let image = local.image, pixels(image) >= wanted / 2 {
-            return (image, nil, false, false, false, local.degraded)
+    /// ORIENTATION: iPhone photos are often stored sideways plus a "rotate
+    /// when displaying" tag, which `cgImage` drops. These checks are given
+    /// that tag, so they see the photo upright — without it, portrait photos
+    /// were judged lying on their side, which made the aesthetics score favour
+    /// the landscape shot of the same scene and likely hurt face checks.
+    static func scores(for image: UIImage, detail loadDetail: () async -> UIImage?) async -> Scores {
+        guard let cgImage = image.cgImage else {
+            return Scores(sharpness: 0, aesthetics: nil, faceQualities: [], blinkCheck: nil, hasFaces: false, gotDetail: false)
         }
-        let download = await requestImage(for: asset, targetSize: targetSize, allowNetwork: true, timeout: downloadTimeout)
-        if let image = download.image { return (image, nil, false, true, false, download.degraded) }
-        if let image = local.image { return (image, nil, false, false, true, local.degraded) }
-        let fast = await requestImage(for: asset, targetSize: targetSize, allowNetwork: false, timeout: nil, fast: true)
-        if let image = fast.image { return (image, nil, false, false, true, fast.degraded) }
-        return (nil, download.error, download.networkFailure, false, false, false)
-    }
+        let upright = CGImagePropertyOrientation(image.imageOrientation)
+        let faceRequest = VNDetectFaceLandmarksRequest()
+        let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
+        try? VNImageRequestHandler(cgImage: cgImage, orientation: upright, options: [:]).perform([faceRequest, faceQualityRequest])
 
-    private static let downloadTimeout: TimeInterval = 15
+        // Apple's aesthetics score, run on its own so that if it fails the
+        // photo still gets ranked — it just has no score.
+        let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
+        try? VNImageRequestHandler(cgImage: cgImage, orientation: upright, options: [:]).perform([aestheticsRequest])
+        let aesthetics = aestheticsRequest.results?.first.map { Double($0.overallScore) }
 
-    static func pixels(_ image: UIImage) -> CGFloat {
-        max(image.size.width, image.size.height) * image.scale
-    }
-
-    /// One request to Photos, optionally given up after `timeout` seconds.
-    /// `networkFailure` = it needed iCloud and the download failed, timed
-    /// out, or wasn't allowed.
-    private static func requestImage(for asset: PHAsset, targetSize: CGSize, allowNetwork: Bool, timeout: TimeInterval?, fast: Bool = false) async -> (image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool) {
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = allowNetwork
-        // Both modes give exactly one answer per request; "fast" settles for
-        // whatever version is quickest to hand, however small.
-        options.deliveryMode = fast ? .fastFormat : .highQualityFormat
-        return await withCheckedContinuation { continuation in
-            let once = ResumeOnce(continuation)
-            let requestID = PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: targetSize,
-                contentMode: .aspectFit,
-                options: options
-            ) { image, info in
-                guard image == nil else {
-                    // iOS flags a lower-quality stand-in as "degraded".
-                    once.resume((image, nil, false, (info?[PHImageResultIsDegradedKey] as? Bool) == true))
-                    return
-                }
-                let error = info?[PHImageErrorKey] as? NSError
-                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
-                let networkFailure = inCloud
-                    || (error?.domain == PHPhotosErrorDomain
-                        && [PHPhotosError.networkError.rawValue, PHPhotosError.networkAccessRequired.rawValue].contains(error?.code ?? 0))
-                let reason = error?.localizedDescription
-                    ?? ((info?[PHImageCancelledKey] as? Bool) == true ? "request cancelled" : inCloud ? "only in iCloud" : nil)
-                once.resume((nil, reason, networkFailure, false))
-            }
-            if let timeout {
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    PHImageManager.default().cancelImageRequest(requestID)
-                    once.resume((nil, "download timed out after \(Int(timeout))s", true, false))
-                }
+        var faceQualityResults = faceQualityRequest.results
+        let hasFaces = !(faceRequest.results ?? []).isEmpty
+        // Blinks are checked on the larger copy when there is one.
+        var blinkImage = cgImage
+        var blinkOrientation = upright
+        var gotDetail = false
+        if hasFaces,
+           let detailedImage = await loadDetail(),
+           PhotoLoading.pixels(detailedImage) > PhotoLoading.pixels(image), // only if it's actually more detailed
+           let detailed = detailedImage.cgImage {
+            let detailQuality = VNDetectFaceCaptureQualityRequest()
+            let detailUpright = CGImagePropertyOrientation(detailedImage.imageOrientation)
+            if (try? VNImageRequestHandler(cgImage: detailed, orientation: detailUpright, options: [:]).perform([detailQuality])) != nil {
+                faceQualityResults = detailQuality.results
+                blinkImage = detailed
+                blinkOrientation = detailUpright
+                gotDetail = true
             }
         }
+        return Scores(
+            sharpness: PhotoQualityScorer.sharpnessScore(for: image),
+            aesthetics: aesthetics,
+            faceQualities: (faceQualityResults ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) },
+            // Only photos where Vision found faces are checked for blinks.
+            blinkCheck: hasFaces ? PhotoQualityScorer.blinkCheck(in: blinkImage, orientation: blinkOrientation) : nil,
+            hasFaces: hasFaces,
+            gotDetail: gotDetail
+        )
+    }
+
+    /// A photo that was only judged on a small copy, judged again on its full
+    /// version — downloaded if the phone doesn't have it. nil if a download
+    /// it needs fails (a weak connection): it stays a preview for now. Its
+    /// fingerprint is kept, so it stays in the same set.
+    static func upgraded(_ candidate: ClusterCandidate) async -> ClusterCandidate? {
+        let asset = candidate.asset
+        let onPhone = await PhotoLoading.onPhone(asset, targetSize: workingImageSize)
+        let base: UIImage
+        if let image = onPhone.image, !onPhone.small {
+            base = image
+        } else if let image = await PhotoLoading.download(asset, targetSize: workingImageSize).image {
+            base = image
+        } else {
+            return nil
+        }
+        var detailFailed = false
+        let s = await scores(for: base) {
+            let local = await PhotoLoading.onPhone(asset, targetSize: faceDetailImageSize)
+            if let image = local.image, !local.small { return image }
+            let downloaded = await PhotoLoading.download(asset, targetSize: faceDetailImageSize)
+            if downloaded.image == nil { detailFailed = true }
+            return downloaded.image
+        }
+        if detailFailed { return nil }
+        return ClusterCandidate(
+            asset: asset,
+            featurePrint: candidate.featurePrint,
+            sharpness: s.sharpness,
+            blinkCheck: s.blinkCheck,
+            faceQualities: s.faceQualities,
+            aestheticsScore: s.aesthetics,
+            creationDate: candidate.creationDate,
+            location: candidate.location,
+            isPreviewOnly: false
+        )
     }
 
     private static func dateAt(year: Int, month: Int, day: Int) -> Date {
@@ -573,7 +556,7 @@ nonisolated enum PhotoClusterEngine {
     /// photos with everyone's eyes open, best to worst, then the ones with
     /// closed eyes, best to worst. The top of the list is the top pick; the
     /// rest let the next best take over if the top pick is deleted.
-    private static func rank(_ members: [ClusterCandidate]) -> [ClusterCandidate] {
+    static func rank(_ members: [ClusterCandidate]) -> [ClusterCandidate] {
         let mostFaces = members.map(\.faceQualities.count).max() ?? 0
         func score(_ c: ClusterCandidate) -> (Double, Double, Double) {
             let aesthetics = c.aestheticsScore ?? -1
@@ -589,25 +572,6 @@ nonisolated enum PhotoClusterEngine {
             if eyesOpen(a) != eyesOpen(b) { return eyesOpen(a) }
             return score(a) > score(b)
         }
-    }
-}
-
-/// Hands a photo request's answer back exactly once — whichever comes
-/// first, the answer or the timeout.
-nonisolated private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<(image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool), Never>?
-
-    init(_ continuation: CheckedContinuation<(image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool), Never>) {
-        self.continuation = continuation
-    }
-
-    func resume(_ value: (image: UIImage?, error: String?, networkFailure: Bool, degraded: Bool)) {
-        lock.lock()
-        let pending = continuation
-        continuation = nil
-        lock.unlock()
-        pending?.resume(returning: value)
     }
 }
 

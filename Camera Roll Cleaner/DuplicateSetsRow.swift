@@ -130,7 +130,7 @@ struct DuplicateSetsRow: View {
             Text(reason)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        } else if review.aiFinished < review.aiTotal {
+        } else if review.isSettling {
             // What a user would see: no counts — "0 of 11" next to "28
             // duplicate sets" raises the question of why only some are
             // being looked at.
@@ -140,13 +140,15 @@ struct DuplicateSetsRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text("Testing: \(review.aiFinished) of \(review.aiTotal) sets with people judged")
+            Text("Testing: \(review.aiFinished) of \(review.aiTotal) sets with people judged so far")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         } else if review.aiTotal > 0 {
-            let judged = review.aiTotal - review.aiFailed
-            let failed = review.aiFailed > 0 ? " · \(review.aiFailed) failed (offline?), phone's pick kept" : ""
-            Text("Testing: \(AIJudgeSettings.model) judged \(judged) of \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people\(failed) · $\(String(format: "%.4f", review.aiSpent))")
+            let waiting = review.aiWaitingForConnection.count
+            let judged = review.aiFinished - review.aiFailed
+            let failed = review.aiFailed > 0 ? " · \(review.aiFailed) failed, phone's pick kept" : ""
+            let held = waiting > 0 ? " · \(waiting) waiting for a better connection" : ""
+            Text("Testing: \(AIJudgeSettings.model) judged \(judged) of \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people\(failed)\(held) · $\(String(format: "%.4f", review.aiSpent))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

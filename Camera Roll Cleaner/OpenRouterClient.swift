@@ -157,19 +157,14 @@ enum OpenRouterClient {
     static func prepareImages(_ assets: [PHAsset], longestSide: CGFloat) async -> PreparedImages? {
         var uprights: [UIImage] = []
         for asset in assets {
-            let options = PHImageRequestOptions()
-            options.isNetworkAccessAllowed = true // photos stored only in iCloud
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .exact
-            let image = await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset,
-                    targetSize: CGSize(width: longestSide, height: longestSide),
-                    contentMode: .aspectFit,
-                    options: options
-                ) { image, _ in
-                    continuation.resume(returning: image)
-                }
+            // The copy on the phone if it's big enough, otherwise a download
+            // that gives up after a time limit (PhotoLoading) — the judge
+            // once waited forever on a stuck iCloud download.
+            let size = CGSize(width: longestSide, height: longestSide)
+            let local = await PhotoLoading.onPhone(asset, targetSize: size)
+            var image = local.small ? nil : local.image
+            if image == nil {
+                image = await PhotoLoading.download(asset, targetSize: size).image
             }
             guard let image else { return nil }
             uprights.append(resized(image, longestSide: longestSide))

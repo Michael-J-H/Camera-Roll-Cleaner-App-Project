@@ -140,6 +140,9 @@ struct AssetDetailView: View {
     // swipe only starts/stops the photos that actually enter or leave the
     // window — leaving anything already cached or mid-fetch alone.
     @State private var trackedIndices: Set<Int> = []
+    /// Photos whose full version is being downloaded right now — a small
+    /// spinner shows over the preview meanwhile.
+    @State private var downloading: Set<String> = []
 
     // Below this size, just warm the entire cluster up front instead of a
     // sliding window — simpler, and removes any chance of a hang entirely
@@ -181,6 +184,14 @@ struct AssetDetailView: View {
             if let accessory, assets.indices.contains(selectedIndex) {
                 accessory(assets[selectedIndex])
                     .padding(.bottom, 44) // clear of the page dots
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if assets.indices.contains(selectedIndex), downloading.contains(assets[selectedIndex].localIdentifier) {
+                ProgressView()
+                    .tint(.white)
+                    .padding(12)
+                    .accessibilityLabel("Loading the full photo")
             }
         }
         .navigationTitle("\(selectedIndex + 1) of \(assets.count)")
@@ -243,21 +254,26 @@ struct AssetDetailView: View {
         trackedIndices = newIndices
     }
 
+    /// The copy on the phone straight away, then — if that's only a small
+    /// preview — the full photo from iCloud, given up after 20 seconds. So the
+    /// viewer never sits on a black screen with a spinner: on a weak
+    /// connection it shows the preview. (Why it looks low quality is said
+    /// once, in the chat — see the brief.)
     private func loadImage(_ asset: PHAsset) {
-        guard loadedImages[asset.localIdentifier] == nil else { return }
+        let id = asset.localIdentifier
+        guard loadedImages[id] == nil, !downloading.contains(id) else { return }
         Task {
-            let image = await withCheckedContinuation { continuation in
-                imageCache.requestImage(
-                    for: asset,
-                    targetSize: fullResolutionTargetSize(),
-                    contentMode: .aspectFit,
-                    options: fullResolutionRequestOptions()
-                ) { image, _ in
-                    continuation.resume(returning: image)
-                }
-            }
-            if let image {
-                loadedImages[asset.localIdentifier] = image
+            let size = fullResolutionTargetSize()
+            let local = await PhotoLoading.onPhone(asset, targetSize: size)
+            if let image = local.image { loadedImages[id] = image }
+            guard local.image == nil || local.small else { return }
+            downloading.insert(id)
+            // Interactive, so not queued behind the background downloads.
+            let full = await PhotoLoading.request(asset, targetSize: size, allowNetwork: true, timeout: 20)
+            downloading.remove(id)
+            // Only if the photo is still within the viewer's window.
+            if let image = full.image, let index = assets.firstIndex(where: { $0.localIdentifier == id }), trackedIndices.contains(index) {
+                loadedImages[id] = image
             }
         }
     }

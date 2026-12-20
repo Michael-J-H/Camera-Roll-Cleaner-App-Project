@@ -4,6 +4,11 @@
 //
 //  Loads and displays a single thumbnail image for a photo library asset.
 //
+//  Only ever uses the copy already on the phone (PhotoLoading.onPhone) —
+//  never waits on an iCloud download, so a weak connection can't leave
+//  thumbnails blank. On a train's Wi-Fi they once went grey while a stuck
+//  download held up the requests behind it.
+//
 
 import Photos
 import SwiftUI
@@ -13,9 +18,6 @@ struct PhotoThumbnailView: View {
     let targetSize: CGSize
 
     @State private var image: UIImage?
-
-    // Shared across all thumbnails so Photos can cache and reuse decoded images.
-    private static let imageManager = PHCachingImageManager()
 
     var body: some View {
         Group {
@@ -34,20 +36,6 @@ struct PhotoThumbnailView: View {
     }
 
     private func loadThumbnail() async {
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = true // needed for photos stored only in iCloud
-        options.deliveryMode = .highQualityFormat // one callback per request, not several
-
-        let result = await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
-            Self.imageManager.requestImage(
-                for: asset,
-                targetSize: targetSize,
-                contentMode: .aspectFill,
-                options: options
-            ) { image, _ in
-                continuation.resume(returning: image)
-            }
-        }
-        image = result
+        image = await PhotoLoading.onPhone(asset, targetSize: targetSize, contentMode: .aspectFill).image
     }
 }

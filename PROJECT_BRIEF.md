@@ -531,12 +531,28 @@ Details live in the linked sections; this list is so none are missed.
   the phone is on first (train, hotel, café Wi-Fi). **Why the day still mattered:** users will
   hit exactly this, and it showed how the app behaves there — the scan now works from the
   copies on the phone (26 of 28 sets even on 120px thumbnails, offline included), and says
-  honestly when photos couldn't be checked. **Still to do** (proposed, not built): time limits
-  on every photo request — the full-size viewer, the review grid and the AI judge still wait
-  forever on a stuck download (on the train: endless spinner, thumbnails going grey, people
-  sets stuck "being judged"); show the thumbnail first in the full-size viewer, then sharpen;
-  no downloads inside the scan itself (B1); the one connection message in the chat (next
-  entry). The single-download test is no longer needed.
+  honestly when photos couldn't be checked. The single-download test is no longer needed.
+  **Hardening built and tested on device (Dec 2026)** — all photo loading goes through
+  `PhotoLoading.swift`:
+  - **The scan never downloads** (B1): only copies on the phone (`onPhone`: "high quality"
+    mode, else "fast" mode, however small). Photos judged on a small copy — or with faces but
+    no large copy for the face check — are marked `isPreviewOnly`.
+  - **After the scan, preview-only photos are re-judged on their full versions**
+    (`PhotoClusterEngine.upgraded` → `ReviewSession.settle`): downloaded **at most two at a
+    time across the app**, each **given up after 15s with the request actively cancelled**;
+    then the whole set is re-ranked at full detail (fixing the mixed-sizes bias), unless the
+    user has already started on it. On good Wi-Fi this happens within seconds, unnoticed.
+    Sets with people get their AI judgment only after this (testing builds) — judging a
+    120px thumbnail is pointless.
+  - **On a weak connection:** the first failed download stops further attempts (no waiting
+    on every photo), the set shows with the phone's pick, the one connection message is
+    posted (next entry), and once a minute one download is tried; when it works, the waiting
+    sets are re-checked (and judged) and the follow-up message says what changed. Gives up
+    after an hour.
+  - **Full-size viewer:** shows the copy on the phone at once, then the full photo if it
+    downloads within 20s (a small spinner meanwhile); never a black screen.
+  - **Review grid and chat row:** only copies on the phone — never wait on a download.
+  - **AI judge:** loads through the same limits.
 - **When a weak connection makes things worse, say why — once, in the chat (decided Nov
   2026, developer).** Whenever quality drops because photos are stuck in iCloud, the app —
   not the AI, which needs the same internet and is usually unreachable then — posts **one**
@@ -556,7 +572,18 @@ Details live in the linked sections; this list is so none are missed.
   scan facts, so if asked "why is this blurry?" it answers consistently with the message.
   **Detection:** from what actually happens — downloads failing or timing out (the app already
   flags photos that wouldn't download) — not only the network status, since the train Wi-Fi
-  looked connected while blocking iCloud. Not built yet.
+  looked connected while blocking iCloud. **Built and tested on device (Dec 2026)**: in
+  Airplane Mode on older ranges (photos only as small copies on the phone) the message
+  appeared ("Picks in 14 / 16 sets may change…"); back online, within about a minute, "I've
+  rechecked those 14 sets… and updated the picks in 8 of them" / "16 sets… 7 of them" — proof
+  that thumbnail-based picks really aren't reliable. Full photos also revealed faces the
+  thumbnails hid (people sets judged went from 1 to 2). One fix on the way: the message was
+  first created but left just below the screen (the chat's scroll stopped short while the line
+  above it resized); the chat now scrolls again once the layout settles. Together with
+  the hardening above; the follow-up reads "Your connection's better now, so I've rechecked
+  those N sets with the full photos — the picks stayed the same." / "…and updated the pick(s)
+  in X of them.". Not covered yet: a connection that drops later, while someone is viewing
+  photos after a good scan (the viewer then shows previews without a message).
 - **Small on-phone copies are normal for users — design around them (Nov 2026).** Most
   iPhone users have "Optimise iPhone Storage" on, so many photos exist on the phone only as
   small copies (on the developer's phone, 79 of 136 photos, the smallest 120px). With the
