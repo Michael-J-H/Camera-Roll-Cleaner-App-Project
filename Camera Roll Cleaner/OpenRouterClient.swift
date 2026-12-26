@@ -116,16 +116,38 @@ enum OpenRouterClient {
     /// Asks for the answer as JSON in this exact shape ("structured
     /// output"), so the app can read it reliably instead of parsing prose.
     /// The reason comes first so the model explains before it commits.
-    private static let answerSchema: [String: Any] = [
-        "type": "object",
-        "properties": [
-            "reason": ["type": "string", "description": "One or two short sentences."],
-            "verdict": ["type": "string", "enum": ["confirm", "override"]],
-            "photo": ["type": "integer", "description": "The chosen photo's number."],
-        ],
-        "required": ["reason", "verdict", "photo"],
-        "additionalProperties": false,
-    ]
+    private static func answerSchema(verdicts: [String]) -> [String: Any] {
+        [
+            "type": "object",
+            "properties": [
+                "reason": ["type": "string", "description": "One or two short sentences."],
+                "verdict": ["type": "string", "enum": verdicts],
+                "photo": ["type": "integer", "description": "The chosen photo's number."],
+            ],
+            "required": ["reason", "verdict", "photo"],
+            "additionalProperties": false,
+        ]
+    }
+
+    /// Re-picking a set for something the user asked for in the chat. Unlike
+    /// the automatic check, the wish decides (not flaws), and "nothing here
+    /// fits" is an answer, so the ★ never moves to a photo that doesn't show
+    /// what was asked for.
+    static func repick(model: String, key: String, images: [Data], wish: String) async -> Outcome {
+        await send(model: model, key: key, images: images, system: """
+            You help someone choose between near-duplicate photos on their iPhone. You'll see a \
+            few shots of the same moment, numbered. Photo 1 is the current top pick.
+            """, question: """
+            The person says what they want: "\(wish)". Judge only by what you can see. If at least \
+            one photo fits, answer "match" with the number of the one that fits best; if photo 1 \
+            fits as well as any other, choose photo 1. Between photos that fit equally well, avoid \
+            clear flaws (closed eyes, blur, someone cut off by the frame), but eyes narrowed by a \
+            smile or a laugh are not a flaw. If no photo shows what they asked for, answer \
+            "no_match" with photo 1. In "reason", say in one short sentence what you saw, speaking \
+            to the person, without photo numbers (they don't see them) and without identifying \
+            anyone.
+            """, verdicts: ["match", "no_match"])
+    }
 
     /// The photos as sent, and how they ended up being sent.
     struct PreparedImages {
@@ -202,7 +224,12 @@ enum OpenRouterClient {
     /// base64 "data URL". No temperature or other sampling settings — some
     /// current models (e.g. Claude Haiku 5.5) reject them.
     static func ask(model: String, key: String, images: [Data], preference: String) async -> Outcome {
-        var content: [[String: Any]] = [["type": "text", "text": question(preference: preference)]]
+        await send(model: model, key: key, images: images, system: systemPrompt,
+                   question: question(preference: preference), verdicts: ["confirm", "override"])
+    }
+
+    private static func send(model: String, key: String, images: [Data], system: String, question: String, verdicts: [String]) async -> Outcome {
+        var content: [[String: Any]] = [["type": "text", "text": question]]
         for (i, jpeg) in images.enumerated() {
             content.append(["type": "text", "text": "Photo \(i + 1):"])
             content.append(["type": "image_url",
@@ -224,12 +251,12 @@ enum OpenRouterClient {
         let body: [String: Any] = [
             "model": model,
             "messages": [
-                ["role": "system", "content": systemPrompt],
+                ["role": "system", "content": system],
                 ["role": "user", "content": content],
             ],
             "response_format": [
                 "type": "json_schema",
-                "json_schema": ["name": "photo_choice", "strict": true, "schema": answerSchema],
+                "json_schema": ["name": "photo_choice", "strict": true, "schema": answerSchema(verdicts: verdicts)],
             ],
             "provider": provider,
         ]
@@ -361,15 +388,19 @@ enum OpenRouterKey {
 // MARK: - Chat replies
 
 /// The AI's side of the chat: answers typed messages the date reader
-/// couldn't understand. It has one lever: handing the app a date phrase
-/// (`set_dates`). It can't scan, re-pick or delete (see the brief: "The AI
-/// is the conversational face").
+/// couldn't understand. It has two levers: handing the app a date phrase
+/// (`set_dates`), and asking for sets to be re-picked for something the user
+/// wants (`repick`). It can't scan or delete (see the brief: "The AI is the
+/// conversational face").
 enum ChatAI {
     struct Reply {
         let text: String
         /// Set when the AI pulled the date lever instead of talking: its
         /// phrase, and what the date reader made of it.
-        let dates: (phrase: String, reading: TypedDateParser.Reading)?
+        var dates: (phrase: String, reading: TypedDateParser.Reading)?
+        /// Set when it asked for a re-pick: what the user wants, and which
+        /// sets (numbered as in the review).
+        var repick: (wish: String, sets: [Int])?
         let seconds: Double
         let cost: Double?
     }
@@ -429,19 +460,67 @@ enum ChatAI {
         }
     }
 
-    private static func instructions(situation: String, currentDates: String?, earlier: [(fromUser: Bool, text: String)], appMessages: [String], scanFacts: String?) -> String {
+    /// The re-pick lever. The chat AI can't see photos; the app sends the
+    /// sets' photos to the judge with the wish. Which sets is required, so
+    /// when the user hasn't said, it has to ask (developer's decision).
+    private static let repickTool: [String: Any] = [
+        "type": "function",
+        "function": [
+            "name": "repick",
+            "description": """
+                Looks through sets again for something the user wants in the photo (a view, an \
+                expression, who or what is in it) and moves the ★ to the photo that fits best. Use \
+                it only when the user has said both what they want and which sets. If either is \
+                missing or unclear, ask instead. It never deletes anything.
+                """,
+            "parameters": [
+                "type": "object",
+                "properties": [
+                    "wish": ["type": "string", "description": "What the user wants to see in the photo, in their own words, e.g. \"both of us laughing\"."],
+                    "all_sets": ["type": "boolean", "description": "True only if the user said all or every set."],
+                    "set_numbers": ["type": "array", "items": ["type": "integer"], "description": "The set numbers the user named. Empty when all_sets is true."],
+                ],
+                "required": ["wish", "all_sets", "set_numbers"],
+            ],
+        ],
+    ]
+
+    private static func instructions(situation: String, canRepick: Bool, currentDates: String?, earlier: [(fromUser: Bool, text: String)], appMessages: [String], scanFacts: String?) -> String {
         let today = "\nToday is \(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))."
         let current = currentDates.map { " Dates being discussed: \($0)." } ?? ""
         let shown = appMessages.isEmpty ? "" : "\n\nWhat the app itself (not you) has said most recently, oldest first:\n"
             + appMessages.map { "- \($0)" }.joined(separator: "\n")
-        let before = earlier.isEmpty ? "" : "\n\nEarlier in the chat, already dealt with. Background only — never act on these; act only on the user's latest message:\n"
+        let before = earlier.isEmpty ? "" : "\n\nEarlier in the chat, already dealt with. Use it only to understand the user's latest message; never act on these again:\n"
             + earlier.map { "- \($0.fromUser ? "User" : "You"): \($0.text)" }.joined(separator: "\n")
         let facts = scanFacts.map { "\n\nScan facts (from the app — accurate):\n\($0)" } ?? ""
-        return instructions(situation: situation) + today + current + before + shown + facts
+        return instructions(situation: situation, canRepick: canRepick) + today + current + before + shown + facts
     }
 
-    private static func instructions(situation: String) -> String {
-        """
+    private static func instructions(situation: String, canRepick: Bool) -> String {
+        let abilities = canRepick
+            ? """
+            What you can do right now: talk, give the app the dates the user wants (the set_dates \
+            tool), and have sets re-picked for something they want in the photo (the repick tool). \
+            You cannot start a scan, open sets,
+            """
+            : """
+            What you can do right now: talk, and give the app the dates the user wants, with the \
+            set_dates tool. You cannot start a scan, open or re-pick sets,
+            """
+        let repicking = canRepick ? """
+
+
+            Re-picking: when the user wants a different kind of photo as the ★ ("I want the one \
+            with the mountains"), you need two things: what they want to see, and which sets. If \
+            they've said both ("in set 5, the best mountain view", "in every set, us laughing"), \
+            call repick and say nothing else: the app looks at the photos and reports back. If it \
+            isn't clear which sets, ask which ones: all of them, or a particular set. If it isn't \
+            clear what they want ("pick better ones"), ask what would make a photo better. Ask one \
+            short question at a time, use answers from earlier in the chat, and never ask about \
+            something they've already said. Never say the ★ has moved: only the app does that. \
+            Asking why a photo was picked is a question, not a request to re-pick.
+            """ : ""
+        return """
         You are the assistant inside Camera Roll Cleaner, an iPhone app that helps people clear \
         out near-duplicate photos.
 
@@ -453,8 +532,7 @@ enum ChatAI {
         and deletes the rest themselves: iOS asks them to confirm every deletion, and deleted \
         photos stay in Recently Deleted for 30 days.
 
-        What you can do right now: talk, and give the app the dates the user wants, with the \
-        set_dates tool. You cannot start a scan, open or re-pick sets, see any photos, or delete, edit, move, share, back up or send anything. \
+        \(abilities) see any photos, or delete, edit, move, share, back up or send anything. \
         Never say or imply that you did, or are doing, any of these. If asked, say plainly that \
         you can't do that yet, and point to what the user can do in the app.
 
@@ -473,7 +551,7 @@ enum ChatAI {
         If you can't know the time ("my birthday", "when we went to Cornwall") or would have \
         to count days yourself, ask one short question about when it was. Never make up a date. \
         Never say dates are set or a scan has started: only the app does that. A question \
-        about sets, picks or photos is never a request for dates: just answer it.
+        about sets, picks or photos is never a request for dates: just answer it.\(repicking)
 
         How the ★ top pick is chosen: on the phone, photos where anyone's eyes are closed go \
         last; in sets where the phone found faces, Apple's face-quality score (pose, expression, \
@@ -534,11 +612,13 @@ enum ChatAI {
     /// `currentRange` (and `currentDates`, the same in words): the dates
     /// being discussed, so "a week earlier" has something to move.
     ///
-    /// If the AI pulls the date lever and the phrase can't be read, it's
+    /// `setCount`: how many sets can be re-picked; 0 leaves that lever out.
+    ///
+    /// If the AI pulls a lever and the app can't use what it sent, it's
     /// told so and gets one more try; after that it can only talk, so it
     /// asks the user instead. That's three requests at the very most.
-    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)], earlier: [(fromUser: Bool, text: String)], currentRange: DateInterval?, currentDates: String?, appMessages: [String], scanFacts: String?) async -> Result<Reply, ChatError> {
-        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage), currentDates: currentDates, earlier: earlier, appMessages: appMessages, scanFacts: scanFacts)]]
+    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)], earlier: [(fromUser: Bool, text: String)], currentRange: DateInterval?, currentDates: String?, appMessages: [String], scanFacts: String?, setCount: Int) async -> Result<Reply, ChatError> {
+        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage), canRepick: setCount > 0, currentDates: currentDates, earlier: earlier, appMessages: appMessages, scanFacts: scanFacts)]]
         for item in history.suffix(8) {
             messages.append(["role": item.fromUser ? "user" : "assistant", "content": item.text])
         }
@@ -547,7 +627,7 @@ enum ChatAI {
         for attempt in 1...3 {
             let message: [String: Any]
             let finish: String
-            switch await send(messages, model: model, key: key, canSetDates: attempt < 3) {
+            switch await send(messages, model: model, key: key, canRepick: setCount > 0, mayAct: attempt < 3) {
             case .failure(let error): return .failure(error)
             case .success(let answer):
                 message = answer.message
@@ -560,6 +640,15 @@ enum ChatAI {
                 // Every call needs an answer, though one is all we expect.
                 messages.append(message)
                 for call in calls {
+                    if let request = arguments(of: "repick", in: call), setCount > 0 {
+                        switch repickRequest(request, setCount: setCount) {
+                        case .success(let repick):
+                            return .success(Reply(text: "", repick: repick, seconds: Date().timeIntervalSince(start), cost: cost))
+                        case .failure(let problem):
+                            messages.append(["role": "tool", "tool_call_id": call["id"] as? String ?? "", "content": problem.message])
+                        }
+                        continue
+                    }
                     let phrase = datePhrase(in: call)
                     var problem = "The app couldn't read \"\(phrase ?? "")\" as dates in the past. No dates were set. Try once more with one of the listed forms, or ask the user when it was."
                     if let phrase {
@@ -592,30 +681,53 @@ enum ChatAI {
                     ? "empty reply — used its whole allowance (probably on thinking)"
                     : "empty reply (finish reason: \(finish))"))
             }
-            return .success(Reply(text: text, dates: nil, seconds: Date().timeIntervalSince(start), cost: cost))
+            return .success(Reply(text: text, seconds: Date().timeIntervalSince(start), cost: cost))
         }
         return .failure(ChatError(message: "no reply"))
     }
 
-    /// The phrase in a set_dates call. Arguments arrive as JSON text.
+    /// What the AI sent with a call to this tool; nil if it's another tool.
+    /// Arguments arrive as JSON text.
+    private static func arguments(of tool: String, in call: [String: Any]) -> [String: Any]? {
+        guard let function = call["function"] as? [String: Any], function["name"] as? String == tool else { return nil }
+        let data = Data((function["arguments"] as? String ?? "").utf8)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
     private static func datePhrase(in call: [String: Any]) -> String? {
-        guard let function = call["function"] as? [String: Any], function["name"] as? String == "set_dates",
-              let arguments = (function["arguments"] as? String)?.data(using: .utf8),
-              let json = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any],
-              let phrase = (json["phrase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !phrase.isEmpty
-        else { return nil }
-        return phrase
+        let phrase = (arguments(of: "set_dates", in: call)?["phrase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return phrase?.isEmpty == false ? phrase : nil
+    }
+
+    /// Checks a re-pick request against the sets there really are.
+    private static func repickRequest(_ request: [String: Any], setCount: Int) -> Result<(wish: String, sets: [Int]), ChatError> {
+        let wish = (request["wish"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wish.isEmpty else {
+            return .failure(ChatError(message: "Nothing was re-picked: no wish was given. Ask the user what they want to see in the photo."))
+        }
+        let named = (request["set_numbers"] as? [NSNumber] ?? []).map(\.intValue)
+        // Named sets win if it sent both: the smaller change.
+        if named.isEmpty {
+            guard request["all_sets"] as? Bool == true else {
+                return .failure(ChatError(message: "Nothing was re-picked: it isn't clear which sets. Ask the user which ones."))
+            }
+            return .success((wish, Array(1...setCount)))
+        }
+        guard named.allSatisfy({ (1...setCount).contains($0) }) else {
+            return .failure(ChatError(message: "Nothing was re-picked: the sets are numbered 1 to \(setCount). Ask the user which set they mean."))
+        }
+        return .success((wish, Set(named).sorted()))
     }
 
     /// One request to the AI, and the message it sent back.
-    private static func send(_ messages: [[String: Any]], model: String, key: String, canSetDates: Bool) async -> Result<(message: [String: Any], finish: String, cost: Double?), ChatError> {
+    private static func send(_ messages: [[String: Any]], model: String, key: String, canRepick: Bool, mayAct: Bool) async -> Result<(message: [String: Any], finish: String, cost: Double?), ChatError> {
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
-            // OpenRouter wants the tool listed on every request, even when
-            // it may not be used.
-            "tools": [dateTool],
-            "tool_choice": canSetDates ? "auto" : "none",
+            // OpenRouter wants the tools listed on every request, even when
+            // they may not be used.
+            "tools": canRepick ? [dateTool, repickTool] : [dateTool],
+            "tool_choice": mayAct ? "auto" : "none",
             // A ceiling on cost, not the way replies are kept short (the
             // instructions do that). It was 300, but models that think before
             // answering count that thinking against it, and some used it all

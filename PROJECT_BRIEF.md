@@ -440,8 +440,8 @@ record, not unmerged work.
         settings" in the chat's Developer menu (🔧, top right; its screens open as sheets
         with Done — pushing them froze the chat on device, as before) to switch judging off (stand-in for declining AI
         consent) and pick the model (default Claude Haiku 5.5).
-      - **Then levers, one at a time:** dates (built, below), then **re-pick with a
-        preference — next**. (Explaining a pick is done, from the scan facts.)
+      - **Then levers, one at a time:** dates (built, below), then re-pick with a
+        preference (built, below). (Explaining a pick is done, from the scan facts.)
       - **Date lever — built and tested on device** (Dec 2026, branch `date-lever`;
         `set_dates` in `ChatAI`). The AI hands the app a phrase; the date reader works out the
         dates; the usual "Want me to go ahead?" step follows. If the reader can't use the
@@ -462,6 +462,32 @@ record, not unmerged work.
         so they looked unanswered. **Fix (retested on device the same day, passed):** they now go as
         labelled background (`settledCount`), and after a scan the lever refuses the dates
         just scanned and tells the AI to answer in words.
+      - **Re-pick lever — built and tested on device** (Dec 2026, branch `repick-lever`;
+        `repick` in `ChatAI`, `ReviewSession.repick`). "In set 5, I want the best mountain
+        view" → the chat AI passes on the wish and the set numbers; the app sends those sets'
+        photos to the judge with the wish; the ★ moves to the best fit. The chat AI never
+        sees photos.
+        - **Needs both the wish and the sets.** If either is unclear the AI asks (developer's
+          decision); the app also refuses a request without sets or with a wrong number.
+        - **Any set, faces or not** — so landscapes and distant hikers work too.
+        - **Photos where the phone saw a blink are included** (laughing eyes often read as
+          closed), last in line; up to 20 photos rather than the automatic check's 10.
+        - **Nothing fits → the ★ stays** and the chat says so.
+        - **The user's own choices win:** photos they marked Delete aren't considered, a set they
+          change while the AI is looking is left alone, and "every set" skips ones marked done.
+          Automatic judging never overrides a re-pick.
+        - **The result message is the app's** (`RepickMessage`), so it only says what happened:
+          which ★ moved, and that the earlier pick is now marked Delete.
+        - "Try again, but a sunnier one for set 5" no longer restarts the scan.
+        - Needs AI judging switched on (the stand-in for consent to send photos).
+        - **Device test (25 Dec 2026, Haiku, 28 sets), passed:** "the ones with the mountains"
+          → asked which sets; "Just set 7" → kept the wish; hiker facing the camera → ★ moved;
+          a dog in set 5 → nothing fits, ★ stayed; "why" → explained by the wish; "both
+          laughing" in every set → ★ moved in set 25, nothing fitted in the other 27. The
+          developer checked the moved picks and agreed with them. Cost: $0.0004–0.0011 for
+          one set, $0.0124 for all 28.
+        - **Not tried on device yet:** the user's own Keep/Delete marks, or sets marked done,
+          surviving a re-pick; models other than Haiku 5.5.
       - **Switching to Anthropic directly** comes with the relay, before TestFlight. Keep
         the network call in one small piece of code so that switch is contained. Write
         API code from current docs, not memory.

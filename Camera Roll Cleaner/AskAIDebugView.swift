@@ -421,7 +421,7 @@ struct AISettingsView: View {
                 Toggle("AI replies in the chat", isOn: $chatIsOn)
                     .onChange(of: chatIsOn) { AIJudgeSettings.chatIsOn = chatIsOn }
             } footer: {
-                Text("When the date reader can't understand a typed message, or only understands part of it, the AI steps in. It can talk, or reword your message into dates for you to confirm — no scans, re-picks or deleting. Off = the fixed replies (what declining AI will look like).")
+                Text("When the date reader can't understand a typed message, or only understands part of it, the AI steps in. It can talk, reword your message into dates for you to confirm, or re-pick sets for something you want in the photo — no scans or deleting. Off = the fixed replies (what declining AI will look like).")
             }
             Section {
                 modelRows(selected: chatModel) { chatModel = $0; AIJudgeSettings.chatModel = $0 }

@@ -7,8 +7,9 @@
 //  clustering engine, and showing a results summary. That flow is
 //  scripted. In debug builds, a typed message the date reader can't
 //  understand goes to the AI instead of getting a fixed reply. The AI can
-//  talk, or hand the app a clearer date phrase (its only lever so far; see
-//  PROJECT_BRIEF.md) — which the user confirms like any typed dates.
+//  talk, hand the app a clearer date phrase (which the user confirms like
+//  any typed dates), or ask for sets to be re-picked for something the user
+//  wants (see PROJECT_BRIEF.md).
 //
 
 import Combine
@@ -286,6 +287,9 @@ final class ChatViewModel: ObservableObject {
         let askedAt = stage
         let model = AIJudgeSettings.chatModel
         let range = currentRange
+        // The sets as numbered right now, so "set 5" can't shift meanwhile.
+        let review = latestReview?.canRepick == true ? latestReview : nil
+        let sets = review?.visibleSets ?? []
         let thinking = ChatMessage(sender: .assistant, content: .aiThinking)
         messages.append(thinking)
         isAIThinking = true
@@ -293,7 +297,7 @@ final class ChatViewModel: ObservableObject {
         Task {
             let facts = latestReview.flatMap { review in latestScanRange.map { review.chatFacts(dateRange: Self.describe($0)) } }
                 ?? latestScanSummary
-            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, earlier: earlier, currentRange: range, currentDates: range.map(Self.describe), appMessages: appMessages, scanFacts: facts)
+            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, earlier: earlier, currentRange: range, currentDates: range.map(Self.describe), appMessages: appMessages, scanFacts: facts, setCount: sets.count)
             let name = model.split(separator: "/").last.map(String.init) ?? model
             messages.removeAll { $0.id == thinking.id }
             isAIThinking = false
@@ -311,6 +315,12 @@ final class ChatViewModel: ObservableObject {
                     act(on: dates.reading, text: dates.phrase)
                     return
                 }
+                if let request = reply.repick, let review {
+                    if movedOn { return }
+                    append(.assistant, .aiReply("", info: info + " · re-pick for \"\(request.wish)\""))
+                    await repick(request.sets.map { ($0, sets[$0 - 1]) }, wish: request.wish, in: review)
+                    return
+                }
                 append(.assistant, .aiReply(reply.text, info: info))
                 if movedOn { return }
                 switch stage {
@@ -326,6 +336,29 @@ final class ChatViewModel: ObservableObject {
             }
         }
         return true
+    }
+
+    /// Runs a re-pick and says what changed. The wording is the app's own,
+    /// so it can only describe what really happened. Send waits meanwhile,
+    /// like for any AI reply. Asked for every set, it leaves alone the ones
+    /// the user has marked as done; a set they name is always looked at.
+    private func repick(_ requested: [(number: Int, set: PhotoCluster)], wish: String, in review: ReviewSession) async {
+        let isEverySet = requested.count > 1 && requested.count == review.visibleSets.count
+        let targets = isEverySet ? requested.filter { !review.isDone($0.set) } : requested
+        append(.assistant, .text(targets.count == 1 ? "Looking through set \(targets[0].number) for that."
+            : "Looking through \(isEverySet ? "your" : "those") sets for that — this can take a moment."))
+        let thinking = ChatMessage(sender: .assistant, content: .aiThinking)
+        messages.append(thinking)
+        isAIThinking = true
+        let spentBefore = review.aiSpent
+        let outcomes = await review.repick(targets.map(\.set), wish: wish)
+        messages.removeAll { $0.id == thinking.id }
+        isAIThinking = false
+        // A new scan replaced these sets: nothing useful left to say.
+        guard latestReview === review else { return }
+        append(.assistant, .text(RepickMessage.text(zip(targets, outcomes).map { ($0.number, $1) }, doneSkipped: requested.count - targets.count)))
+        append(.assistant, .aiReply("", info: "Testing: \(targets.count) set\(targets.count == 1 ? "" : "s") re-picked with \(AIJudgeSettings.model) · $\(String(format: "%.4f", review.aiSpent - spentBefore))"))
+        settledCount = messages.count
     }
     #endif
 

@@ -361,7 +361,7 @@ final class ReviewSession: ObservableObject {
     /// nobody's eyes closed — at most the phone's top 10, in its ranking
     /// order, so photo 1 is always the phone's ★. Fewer than 2 → no AI call.
     private func judgeIfNeeded(_ set: PhotoCluster) async {
-        guard let key = judgeKey, hasPeople(set) else { return }
+        guard let key = judgeKey, hasPeople(set), repickWishes[set.id] == nil else { return }
         if !aiSeen.contains(set.id) {
             aiSeen.insert(set.id)
             aiTotal += 1
@@ -427,13 +427,99 @@ final class ReviewSession: ObservableObject {
             }
             let name = model.split(separator: "/").last.map(String.init) ?? model
             let verdict = number == 1 ? "kept the phone's ★" : "picked photo \(number) of \(photos.count) sent"
-            if isUntouched(set) {
+            if isUntouched(set), repickWishes[set.id] == nil {
                 aiPicks[set.id] = photos[number - 1].localIdentifier
                 aiReasons[set.id] = answer.reason
                 aiNotes[set.id] = "AI (\(name)) \(verdict): \(answer.reason)"
             } else {
                 aiNotes[set.id] = "AI (\(name)) \(verdict), not applied — you'd already started on this set. \(answer.reason)"
             }
+        }
+    }
+
+    // MARK: Re-picking for something the user asked for
+
+    /// What the user asked for, per set whose ★ was chosen that way. The
+    /// automatic judging leaves these sets alone from then on.
+    private(set) var repickWishes: [UUID: String] = [:]
+
+    /// Whether photos may be sent to the AI (judging on, key saved).
+    var canRepick: Bool { judgeKey != nil && !visibleSets.isEmpty }
+
+    /// Looks through these sets for what the user wants, a few at a time,
+    /// moving the ★ where a photo fits better. Results in the same order.
+    func repick(_ targets: [PhotoCluster], wish: String) async -> [RepickOutcome] {
+        var outcomes = [RepickOutcome](repeating: .offline, count: targets.count)
+        var next = 0
+        var isOffline = false
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<min(5, targets.count) {
+                group.addTask { @MainActor in
+                    // Once one can't get online, don't make the rest wait too.
+                    while next < targets.count, !isOffline {
+                        let i = next
+                        next += 1
+                        outcomes[i] = await self.repick(targets[i], wish: wish)
+                        if outcomes[i] == .offline { isOffline = true }
+                    }
+                }
+            }
+        }
+        return outcomes
+    }
+
+    /// One set. Unlike automatic judging, this works on any set (the phone
+    /// misses distant people) and includes photos the phone saw a blink in:
+    /// laughing eyes often read as closed, and the user may want just that
+    /// shot. Photos the user marked Delete are left out — they've been
+    /// turned down already. At most 20, current ★ first, blinks last.
+    private func repick(_ set: PhotoCluster, wish: String) async -> RepickOutcome {
+        guard let key = judgeKey else { return .failed }
+        let current = topPick(in: set)
+        let left = ranked(set).filter {
+            !deletedIDs.contains($0.asset.localIdentifier) && choices[$0.asset.localIdentifier] != false
+        }
+        let byBlink = left.filter { ($0.blinkCheck?.blinking ?? 0) == 0 } + left.filter { ($0.blinkCheck?.blinking ?? 0) > 0 }
+        var photos = byBlink.map(\.asset)
+        if let i = photos.firstIndex(where: { $0.localIdentifier == current?.localIdentifier }) {
+            photos.insert(photos.remove(at: i), at: 0)
+        }
+        photos = Array(photos.prefix(20))
+        guard photos.count >= 2 else { return .nothingToCompare }
+
+        // The user can open the review meanwhile: if they change anything
+        // in this set, theirs wins.
+        func state() -> [String] {
+            set.members.map(\.asset.localIdentifier).map { "\(choices[$0].map(String.init) ?? "-")\(deletedIDs.contains($0))" } + ["\(isDone(set))"]
+        }
+        let before = state()
+        guard let prepared = await OpenRouterClient.prepareImages(photos, longestSide: 1024),
+              prepared.jpegs.count == photos.count else { return .failed }
+        switch await OpenRouterClient.repick(model: judgeModel, key: key, images: prepared.jpegs, wish: wish) {
+        case .offline: return .offline
+        case .failed(let message):
+            aiNotes[set.id] = "AI couldn't re-pick for \"\(wish)\". \(message)"
+            return .failed
+        case .answered(let answer):
+            aiSpent += answer.cost ?? 0
+            guard let number = answer.photo, (1...photos.count).contains(number) else {
+                aiNotes[set.id] = "AI's re-pick answer couldn't be read. \(answer.reason)"
+                return .failed
+            }
+            guard state() == before else { return .userStarted }
+            if answer.verdict == "no_match" {
+                aiNotes[set.id] = "Asked for \"\(wish)\": nothing fitted, ★ kept. \(answer.reason)"
+                return .noMatch(reason: answer.reason)
+            }
+            let pick = photos[number - 1].localIdentifier
+            let moved = pick != current?.localIdentifier
+            let earlierNowDelete = moved && current.map { choices[$0.localIdentifier] == nil } ?? false
+            aiPicks[set.id] = pick
+            aiReasons[set.id] = answer.reason
+            repickWishes[set.id] = wish
+            if aiOffline.remove(set.id) != nil { aiFinished += 1 }
+            aiNotes[set.id] = "Asked for \"\(wish)\": \(moved ? "★ moved" : "★ kept") (\(photos.count) photos sent). \(answer.reason)"
+            return moved ? .moved(reason: answer.reason, earlierNowDelete: earlierNowDelete) : .alreadyBest(reason: answer.reason)
         }
     }
 
@@ -450,6 +536,10 @@ final class ReviewSession: ObservableObject {
         var lines = ["Latest scan: \(dateRange). \(shown.count) duplicate set\(shown.count == 1 ? "" : "s") on screen, numbered as in the review (\"Set 1 of \(shown.count)\")."]
         var others = 0
         for (index, set) in shown.enumerated() {
+            if let wish = repickWishes[set.id] {
+                lines.append("- Set \(index + 1): \(photos(in: set).count) photos. ★ chosen by the AI judge because the user asked for \"\(wish)\"; it said: \(aiReasons[set.id] ?? "")")
+                continue
+            }
             guard hasPeople(set) else { others += 1; continue }
             let why = aiReasons[set.id].map { "★ confirmed or chosen by the AI judge, who said: \($0)" }
                 ?? "★ chosen on the phone (the AI judge didn't change it, or didn't look at this set)."
