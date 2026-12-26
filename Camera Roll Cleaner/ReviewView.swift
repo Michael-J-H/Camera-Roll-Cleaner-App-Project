@@ -440,9 +440,11 @@ final class ReviewSession: ObservableObject {
     /// The facts the chat AI is given about this scan, in words. Sets are
     /// numbered as the review shows them ("Set 3 of 20"), so the user and
     /// the AI can talk about the same set. Only what the app knows: which
-    /// sets have people, why each ★ was chosen — the judge's own reason
+    /// sets have faces, why each ★ was chosen — the judge's own reason
     /// where it chose, otherwise that the phone chose — and whether a weak
-    /// connection left some sets on previews.
+    /// connection left some sets on previews. It says "no clear faces", never
+    /// "no people": the phone misses people who are far off or facing away,
+    /// and the AI passed "no people" on as fact (found on device).
     func chatFacts(dateRange: String) -> String {
         let shown = visibleSets
         var lines = ["Latest scan: \(dateRange). \(shown.count) duplicate set\(shown.count == 1 ? "" : "s") on screen, numbered as in the review (\"Set 1 of \(shown.count)\")."]
@@ -451,10 +453,10 @@ final class ReviewSession: ObservableObject {
             guard hasPeople(set) else { others += 1; continue }
             let why = aiReasons[set.id].map { "★ confirmed or chosen by the AI judge, who said: \($0)" }
                 ?? "★ chosen on the phone (the AI judge didn't change it, or didn't look at this set)."
-            lines.append("- Set \(index + 1): people, \(photos(in: set).count) photos. \(why)")
+            lines.append("- Set \(index + 1): faces found, \(photos(in: set).count) photos. \(why)")
         }
         if others > 0 {
-            lines.append("- The other \(others) set\(others == 1 ? "" : "s") have no people: ★ chosen on the phone by Apple's photo-quality score (composition, lighting, subject), then sharpness.")
+            lines.append("- The other \(others) set\(others == 1 ? "" : "s") had no clear faces for the phone to find (there may still be people, far off or facing away): ★ selected by an iPhone-based internal scoring algorithm.")
         }
         if !waitingForConnection.isEmpty {
             lines.append("Connection: \(waitingForConnection.count) set\(waitingForConnection.count == 1 ? " was" : "s were") picked from low-quality previews because the full photos couldn't be downloaded from iCloud yet (weak connection). Their picks may change automatically once the connection improves; photos may look low quality until then. This is the connection, not the app.")

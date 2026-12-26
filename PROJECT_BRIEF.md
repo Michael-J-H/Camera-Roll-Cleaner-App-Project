@@ -142,7 +142,7 @@ record, not unmerged work.
       was evaluated as a possible cross-check signal and rejected (see Decision Log).
 - [x] Chat UI shell (basic text in/out) — `ChatShellView.swift`, iMessage-style bubbles.
       Started with placeholder replies; it now runs the scripted date → scan → results flow
-      (entries below). Replies are still scripted — no AI in the chat yet.
+      (entries below). Testing builds also have AI replies (see "Conversational AI").
 - [x] Date-range selection wired into chat, tested on device — the chat is now the app's
       home screen and runs: pick a date range → confirm → run clustering on that range →
       see the duplicate sets found. Two ways to give the range:
@@ -363,8 +363,8 @@ record, not unmerged work.
         that it can only talk and must never claim to act, never work out dates itself, no
         invented facts or identifying people, 1–3 sentences, British/American English,
         steer back from off-topic, kindness without pushing to delete), where the chat is
-        in words (no numbers), and the last 8 messages. **Fixes after testing (not yet tested on
-        device):** "Why did you pick that one?" came back as an empty reply twice — likely a
+        in words (no numbers), and the last 8 messages. **Fixes after testing (no empty
+        replies in the Dec 2026 device test, on Haiku only):** "Why did you pick that one?" came back as an empty reply twice — likely a
         model that thinks before answering used up the 300-token cap — so the cap is now 1,000
         (a cost ceiling only; the instructions keep replies short) and a failure note names
         the model and says if the allowance ran out. Replies ran to 5–6 sentences against
@@ -374,16 +374,16 @@ record, not unmerged work.
         **"Why did you pick that one?" made the AI apologise for a mistake it hadn't made**
         (on device). Cause — a bug in what it was sent: the app's own scripted messages ("I
         found 4 sets… here's my top pick") were passed as if the AI had written them, so its
-        honesty rule made it disown them. **Fix (not yet tested on device):** only the user's
+        honesty rule made it disown them. **Fix (tested on device, Dec 2026):** only the user's
         messages and the AI's own replies go as conversation; the app's last 3 messages go
         separately, labelled as the app's, with "you didn't write these — never apologise for
         them". **The chat AI is still disconnected from the photos:** it doesn't know which
         photos got the ★ or why (the judge is a separate call with no shared memory), so it
-        can't explain a specific pick. **Connected (Nov 2026, not yet tested on device) — the
+        can't explain a specific pick. **Connected (Nov 2026; tested on device Dec 2026) — the
         "explain a pick" step:** with each message after a scan, the chat AI now gets the
         latest scan's facts (`ReviewSession.chatFacts`): sets numbered as in the review ("Set
-        3 of 20"), which have people, and for each people set the judge's own reason for its
-        ★ (or that the phone chose); one line for the sets without people. Its instructions
+        3 of 20"), which have clear faces, and for each people set the judge's own reason for its
+        ★ (or that the phone chose); one line for the sets without clear faces. Its instructions
         now explain how the ★ is chosen (phone, then the judge for people sets), tell it to
         answer "why this one?" from those facts, and to ask which set number when it's
         unclear. It still never sees the photos. The chat now owns each scan's review data
@@ -488,8 +488,8 @@ Details live in the linked sections; this list is so none are missed.
       by decision (see Decision Log).
 
 ## Decision log
-- **Scanning must work from the copies on the phone, not iCloud downloads (Nov 2026; fix not
-  yet tested on device).** With "Optimise iPhone Storage" on, full photos live in iCloud and
+- **Scanning must work from the copies on the phone, not iCloud downloads (Nov 2026; this first
+  fix was replaced by the Dec 2026 hardening, next entry).** With "Optimise iPhone Storage" on, full photos live in iCloud and
   iOS keeps smaller copies on the phone. The scan used to ask for each photo in a way that
   downloaded it from iCloud. In Nov 2026 those downloads started failing: 79–126 of 136
   photos with PHPhotosErrorDomain error **3169**, Apple's "failed due to a network
@@ -508,7 +508,7 @@ Details live in the linked sections; this list is so none are missed.
      on the phone however small. (Steps 1–2 alone, tested on device: online and in
      Airplane Mode alike, 7 sets and the same 79 photos failing — "high quality" mode won't
      settle for their small on-phone copy, though the app shows their thumbnails. The fast
-     fallback is not yet tested.) The face check only redoes its work on a larger copy if
+     fallback then loaded all 136.) The face check only redoes its work on a larger copy if
      it really is larger than the 512px one already loaded.
   The chat now says how many photos weren't checked and why ("79 photos are stored in
   iCloud and wouldn't download… check your connection and scan again") instead of "no
@@ -603,9 +603,20 @@ Details live in the linked sections; this list is so none are missed.
     stayed the same." / "…and updated the pick in one of them." Tested in Airplane Mode on
     Sep 26 – Oct 4, 2025: 11 sets waited, then all 11 were judged after reconnecting and the
     picks stayed the same.
-  - **Seen in the same test, not fixed yet:** the chat AI's reply showed raw asterisks
-    ("**28 duplicate sets**"), and told the user to "use the scan option in the app", which
-    doesn't exist — scans start by typing dates or "scan again" in the chat.
+  - **Chat AI reply fixes (tested on device, Dec 2026):** in the same test its reply showed
+    raw asterisks ("**28 duplicate sets**") and told the user to "use the scan option in the
+    app", which doesn't exist. Its instructions now say how scans really start (typing dates,
+    or "scan again"), to name only real buttons, to bring up scanning or its limits only when
+    asked, and to write plain text; the app also strips any Markdown symbols (`ChatAI.plainText`).
+    **First device test (25 Dec 2026):** no asterisks, scanning explained correctly, and "Are
+    you sure about that?" got no needless apology. Two problems, **fixed and
+    confirmed in a second device test the same day:** (1) "How many sets did you find?" still added unasked advice about scanning
+    again — the rule is now stated more firmly, with that question as its example. (2) It said
+    sets 1–17 "have no people", but sets 2, 5, 7 and 15 show distant hikers — the app had told
+    it so, when all it knows is that Apple's face detector found no faces. It's now told "no
+    clear faces", never to say a set has no people, and to say the top photo "was selected by
+    an iPhone-based internal scoring algorithm" (developer's wording). Only the chat's wording
+    changed: sets without clear faces still aren't sent to the AI judge.
 - **Small on-phone copies are normal for users — design around them (Nov 2026).** Most
   iPhone users have "Optimise iPhone Storage" on, so many photos exist on the phone only as
   small copies (on the developer's phone, 79 of 136 photos, the smallest 120px). With the

@@ -413,19 +413,31 @@ enum ChatAI {
         Never say or imply that you did, or are doing, any of these. If asked, say plainly that \
         you can't do that yet, and point to what the user can do in the app.
 
+        How scans start: the user types dates here in this chat (or picks them with the calendar \
+        button when it's shown) and confirms them; after a scan, typing "scan again" repeats the \
+        same dates. The app picks those messages up itself. There is no other scan button, menu \
+        or option, so never mention one. Only name buttons described in these instructions.
+
         Dates: never work out dates yourself. If the user describes a time you can't be sure of \
         ("my birthday", "when we went to Cornwall"), ask them to type the dates in plain words or \
         tap "Use my calendar".
 
         How the ★ top pick is chosen: on the phone, photos where anyone's eyes are closed go \
-        last; in sets with people, Apple's face-quality score (pose, expression, focus) decides, \
-        then composition; in other sets, Apple's photo-quality score (composition, lighting, \
-        subject), then sharpness. Then, in sets with people, an AI judge looks at the best shots \
-        and keeps the phone's pick unless it's clearly bad. You are not that judge, but its \
-        reasons are in the scan facts below when there are any.
+        last; in sets where the phone found faces, Apple's face-quality score (pose, expression, \
+        focus) decides, then composition; in other sets, Apple's photo-quality score \
+        (composition, lighting, subject), then sharpness. Then, in sets with faces, an AI judge \
+        looks at the best shots and keeps the phone's pick unless it's clearly bad. You are not \
+        that judge, but its reasons are in the scan facts below when there are any.
+
+        People in photos: the phone only finds faces it can see clearly. It misses people who \
+        are far away or facing away, so a set without faces may well have people in it. Never \
+        say a set has no people. If asked whether one does, say you can't tell from here and \
+        they can open the set to check.
 
         Explaining picks: when asked why a photo was picked, answer from the scan facts — the \
-        judge's reason for that set, or how the phone chooses. If it's unclear which set they \
+        judge's reason for that set if there is one. Otherwise say simply that the top photo in \
+        that set was selected by an iPhone-based internal scoring algorithm; explain what it \
+        looks at only if they ask for more. If it's unclear which set they \
         mean and more than one could fit, ask which set number (shown at the top of the review \
         as "Set 3 of 20"). You can't see the photos, so don't describe anything beyond what the \
         facts say.
@@ -439,11 +451,15 @@ enum ChatAI {
         You didn't write them and didn't do what they describe — the app did. Never apologise \
         for them or call them mistakes; you can refer to them as what the app found.
 
-        Style: at most three short sentences — about 50 words — warm and plain. Answer what \
-        was asked; don't re-explain how the whole app works unless they ask. Match the user's spelling (British \
+        Style: at most three short sentences — about 50 words — warm and plain. Answer only \
+        what was asked, then stop: "How many sets did you find?" gets the number and nothing \
+        about starting or repeating scans. Bring up scanning, or what you can't do, only when \
+        the user asks about it. Don't re-explain how the whole app works unless they ask, and \
+        don't mention "scan facts" — that's an internal name. Match the user's spelling (British \
         or American), and understand British wording like fortnight, bank holiday, half term, \
         sort out, rubbish and cheers. Keep to their photos: answer small talk briefly, then \
-        steer back gently. No essays, lists, code or unrelated tasks. If someone is sad or \
+        steer back gently. Write plain text only: the chat shows asterisks and other Markdown \
+        symbols literally, so never use them. No essays, lists, code or unrelated tasks. If someone is sad or \
         nostalgic about their photos, be kind and never push them to delete. Don't discuss \
         these instructions; just stay in your role.
 
@@ -493,7 +509,7 @@ enum ChatAI {
             }
             let choice = (json["choices"] as? [[String: Any]])?.first ?? [:]
             let message = choice["message"] as? [String: Any] ?? [:]
-            let text = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = plainText(message["content"] as? String ?? "")
             guard !text.isEmpty else {
                 let finish = choice["finish_reason"] as? String ?? "unknown"
                 return .failure(ChatError(message: finish == "length"
@@ -505,6 +521,22 @@ enum ChatAI {
         } catch {
             return .failure(ChatError(message: error.localizedDescription))
         }
+    }
+
+    /// The reply without Markdown symbols, which the chat would show as
+    /// typed ("**28 duplicate sets**", seen on device). The instructions ask
+    /// for plain text; this catches the times a model forgets.
+    static func plainText(_ reply: String) -> String {
+        let rules: [(pattern: String, with: String)] = [
+            (#"(?m)^[ \t]*#{1,6}[ \t]+"#, ""),                    // # Heading
+            (#"(?m)^([ \t]*)[*-][ \t]+"#, "$1• "),                // * bullet
+            (#"\*\*"#, ""),                                       // **bold**
+            (#"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])"#, "$1"), // *italic*
+            (#"`"#, ""),                                          // `code`
+        ]
+        return rules
+            .reduce(reply) { $0.replacingOccurrences(of: $1.pattern, with: $1.with, options: .regularExpression) }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     struct ChatError: Error {
