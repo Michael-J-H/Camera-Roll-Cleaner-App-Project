@@ -234,3 +234,25 @@ summer last year                                         1 Jun – 31 Aug 20
 first week of last year                                  1 – 7 Jan 2025
 last year                                                1 Jan – 31 Dec 2025
 October last year                                        1 – 31 Oct 2025
+Thanksgiving two years ago                               28 Nov 2024
+summer 2 years ago                                       1 Jun – 31 Aug 2024
+Easter a year ago                                        20 Apr 2025
+a week after Easter two years ago                        1 – 7 Apr 2024
+two years ago                                            1 Jan – 31 Dec 2024
+a couple of years ago                                    1 Jan – 31 Dec 2024
+a few years ago                                          — (asks how far back)
+[timing] that trip we took around Easter last year, maybe the week after    AI
+[timing] a few days either side of Halloween                                AI
+[timing] from Easter to the end of April 2025                               AI
+[timing] let's search Sep 26 to Oct 4 2025                                  plain
+[timing] the wedding weekend of June 14 2025                                plain
+[timing] Oct 1-4 2025                                                       plain
+[timing] June 14, 2025                                                      plain
+[timing] the week after Easter 2025                                         plain
+[timing] two weeks before Christmas 2025                                    plain
+[timing] a week around Halloween 2025                                       plain
+[timing] the weekend after Oct 4, 2025                                      plain
+[timing] first 10 days of June 2025                                         plain
+[timing] last week of August 2025                                           plain
+[timing] last Monday of May 2025                                            plain
+[timing] Easter 2025 to April 30, 2025                                      plain

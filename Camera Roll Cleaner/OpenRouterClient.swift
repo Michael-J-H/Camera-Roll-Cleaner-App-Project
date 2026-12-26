@@ -361,15 +361,56 @@ enum OpenRouterKey {
 // MARK: - Chat replies
 
 /// The AI's side of the chat: answers typed messages the date reader
-/// couldn't understand. At this stage it has no levers — it can talk, but
-/// not set dates, scan, re-pick or delete — so its instructions are mostly
-/// about honesty (see the brief: "The AI is the conversational face").
+/// couldn't understand. It has one lever: handing the app a date phrase
+/// (`set_dates`). It can't scan, re-pick or delete (see the brief: "The AI
+/// is the conversational face").
 enum ChatAI {
     struct Reply {
         let text: String
+        /// Set when the AI pulled the date lever instead of talking: its
+        /// phrase, and what the date reader made of it.
+        let dates: (phrase: String, reading: TypedDateParser.Reading)?
         let seconds: Double
         let cost: Double?
     }
+
+    /// The date lever, as offered to the AI. It passes on words, never
+    /// dates it worked out: `TypedDateParser` does the arithmetic, and the
+    /// chat asks the user to confirm. Every form named here is one the
+    /// parser is checked against (DateParserChecks).
+    private static let dateTool: [String: Any] = [
+        "type": "function",
+        "function": [
+            "name": "set_dates",
+            "description": """
+                Gives the app the dates the user wants to look at. Use it when the user's words \
+                describe when their photos were taken, or change the dates being discussed. The \
+                app's own date reader turns your phrase into dates and asks the user to confirm \
+                before anything is scanned, so use it as soon as the time is reasonably clear. \
+                Don't use it for questions, or when you'd have to invent a date.
+                """,
+            "parameters": [
+                "type": "object",
+                "properties": [
+                    "phrase": [
+                        "type": "string",
+                        "description": """
+                            Only the time period, in plain words, always with a year. Forms the \
+                            app understands: "June 14, 2025"; "Sep 26 to Oct 4, 2025"; "October \
+                            2025"; "summer 2025"; "Easter 2025"; "the week after Easter 2025"; \
+                            "two weeks before Christmas 2025"; "a week around Halloween 2025"; \
+                            "the weekend after Oct 4, 2025"; "first 10 days of June 2025"; "last \
+                            week of August 2025"; "last Monday of May 2025"; "Easter 2025 to \
+                            April 30, 2025". To move the dates being discussed: "a week \
+                            earlier", "a month later". For early or late in a month use its \
+                            first or last 10 days; for the middle, the 10th to the 20th.
+                            """,
+                    ],
+                ],
+                "required": ["phrase"],
+            ],
+        ],
+    ]
 
     /// Where the conversation is, in words — so the AI knows what's on
     /// screen without being handed numbers it might repeat wrongly.
@@ -388,11 +429,15 @@ enum ChatAI {
         }
     }
 
-    private static func instructions(situation: String, appMessages: [String], scanFacts: String?) -> String {
+    private static func instructions(situation: String, currentDates: String?, earlier: [(fromUser: Bool, text: String)], appMessages: [String], scanFacts: String?) -> String {
+        let today = "\nToday is \(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))."
+        let current = currentDates.map { " Dates being discussed: \($0)." } ?? ""
         let shown = appMessages.isEmpty ? "" : "\n\nWhat the app itself (not you) has said most recently, oldest first:\n"
             + appMessages.map { "- \($0)" }.joined(separator: "\n")
+        let before = earlier.isEmpty ? "" : "\n\nEarlier in the chat, already dealt with. Background only — never act on these; act only on the user's latest message:\n"
+            + earlier.map { "- \($0.fromUser ? "User" : "You"): \($0.text)" }.joined(separator: "\n")
         let facts = scanFacts.map { "\n\nScan facts (from the app — accurate):\n\($0)" } ?? ""
-        return instructions(situation: situation) + shown + facts
+        return instructions(situation: situation) + today + current + before + shown + facts
     }
 
     private static func instructions(situation: String) -> String {
@@ -408,8 +453,8 @@ enum ChatAI {
         and deletes the rest themselves: iOS asks them to confirm every deletion, and deleted \
         photos stay in Recently Deleted for 30 days.
 
-        What you can do right now: only talk. You cannot set or change dates, start a scan, open \
-        or re-pick sets, see any photos, or delete, edit, move, share, back up or send anything. \
+        What you can do right now: talk, and give the app the dates the user wants, with the \
+        set_dates tool. You cannot start a scan, open or re-pick sets, see any photos, or delete, edit, move, share, back up or send anything. \
         Never say or imply that you did, or are doing, any of these. If asked, say plainly that \
         you can't do that yet, and point to what the user can do in the app.
 
@@ -418,9 +463,17 @@ enum ChatAI {
         same dates. The app picks those messages up itself. There is no other scan button, menu \
         or option, so never mention one. Only name buttons described in these instructions.
 
-        Dates: never work out dates yourself. If the user describes a time you can't be sure of \
-        ("my birthday", "when we went to Cornwall"), ask them to type the dates in plain words or \
-        tap "Use my calendar".
+        Dates: when the user's latest message says when their photos were taken, or asks for \
+        different dates, \
+        call set_dates with a short phrase and say nothing else: the app shows the dates and \
+        asks them to confirm. Reword what they said; never count days or work out dates \
+        yourself. "Around Easter last year, maybe the week after" becomes "the week after \
+        Easter" with last year's number. Use what they said earlier in the chat: if they \
+        mentioned their birthday last year and then say "June 14", that's June 14 of last year. \
+        If you can't know the time ("my birthday", "when we went to Cornwall") or would have \
+        to count days yourself, ask one short question about when it was. Never make up a date. \
+        Never say dates are set or a scan has started: only the app does that. A question \
+        about sets, picks or photos is never a request for dates: just answer it.
 
         How the ★ top pick is chosen: on the phone, photos where anyone's eyes are closed go \
         last; in sets where the phone found faces, Apple's face-quality score (pose, expression, \
@@ -477,14 +530,92 @@ enum ChatAI {
     /// that up, and apologised (found on device).
     /// `scanFacts`: the latest scan's sets and why each ★ was chosen (see
     /// ReviewSession.chatFacts), so the AI can explain a pick.
-    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)], appMessages: [String], scanFacts: String?) async -> Result<Reply, ChatError> {
-        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage), appMessages: appMessages, scanFacts: scanFacts)]]
+    /// `earlier`: messages the app has already dealt with, for background.
+    /// `currentRange` (and `currentDates`, the same in words): the dates
+    /// being discussed, so "a week earlier" has something to move.
+    ///
+    /// If the AI pulls the date lever and the phrase can't be read, it's
+    /// told so and gets one more try; after that it can only talk, so it
+    /// asks the user instead. That's three requests at the very most.
+    static func reply(model: String, key: String, stage: ConversationStage, history: [(fromUser: Bool, text: String)], earlier: [(fromUser: Bool, text: String)], currentRange: DateInterval?, currentDates: String?, appMessages: [String], scanFacts: String?) async -> Result<Reply, ChatError> {
+        var messages: [[String: Any]] = [["role": "system", "content": instructions(situation: situation(for: stage), currentDates: currentDates, earlier: earlier, appMessages: appMessages, scanFacts: scanFacts)]]
         for item in history.suffix(8) {
             messages.append(["role": item.fromUser ? "user" : "assistant", "content": item.text])
         }
+        let start = Date()
+        var cost: Double?
+        for attempt in 1...3 {
+            let message: [String: Any]
+            let finish: String
+            switch await send(messages, model: model, key: key, canSetDates: attempt < 3) {
+            case .failure(let error): return .failure(error)
+            case .success(let answer):
+                message = answer.message
+                finish = answer.finish
+                if let spent = answer.cost { cost = (cost ?? 0) + spent }
+            }
+
+            let calls = message["tool_calls"] as? [[String: Any]] ?? []
+            if attempt < 3, !calls.isEmpty {
+                // Every call needs an answer, though one is all we expect.
+                messages.append(message)
+                for call in calls {
+                    let phrase = datePhrase(in: call)
+                    var problem = "The app couldn't read \"\(phrase ?? "")\" as dates in the past. No dates were set. Try once more with one of the listed forms, or ask the user when it was."
+                    if let phrase {
+                        let reading = TypedDateParser.reading(of: phrase, current: currentRange)
+                        switch reading {
+                        case .range(let range) where stage == .showingResults && range == currentRange:
+                            // Just scanned, so it misread the message
+                            // ("scan again" never reaches the AI).
+                            problem = "Those are already the dates being discussed, so nothing was changed. Reply to the user's latest message in words instead."
+                        case .range, .either:
+                            if !TypedDateParser.missedTiming(in: phrase, current: currentRange) {
+                                return .success(Reply(text: "", dates: (phrase, reading), seconds: Date().timeIntervalSince(start), cost: cost))
+                            }
+                        case .unsure, .vague, .notUnderstood:
+                            break
+                        }
+                    }
+                    messages.append([
+                        "role": "tool",
+                        "tool_call_id": call["id"] as? String ?? "",
+                        "content": problem,
+                    ])
+                }
+                continue
+            }
+
+            let text = plainText(message["content"] as? String ?? "")
+            guard !text.isEmpty else {
+                return .failure(ChatError(message: finish == "length"
+                    ? "empty reply — used its whole allowance (probably on thinking)"
+                    : "empty reply (finish reason: \(finish))"))
+            }
+            return .success(Reply(text: text, dates: nil, seconds: Date().timeIntervalSince(start), cost: cost))
+        }
+        return .failure(ChatError(message: "no reply"))
+    }
+
+    /// The phrase in a set_dates call. Arguments arrive as JSON text.
+    private static func datePhrase(in call: [String: Any]) -> String? {
+        guard let function = call["function"] as? [String: Any], function["name"] as? String == "set_dates",
+              let arguments = (function["arguments"] as? String)?.data(using: .utf8),
+              let json = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any],
+              let phrase = (json["phrase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !phrase.isEmpty
+        else { return nil }
+        return phrase
+    }
+
+    /// One request to the AI, and the message it sent back.
+    private static func send(_ messages: [[String: Any]], model: String, key: String, canSetDates: Bool) async -> Result<(message: [String: Any], finish: String, cost: Double?), ChatError> {
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
+            // OpenRouter wants the tool listed on every request, even when
+            // it may not be used.
+            "tools": [dateTool],
+            "tool_choice": canSetDates ? "auto" : "none",
             // A ceiling on cost, not the way replies are kept short (the
             // instructions do that). It was 300, but models that think before
             // answering count that thinking against it, and some used it all
@@ -499,7 +630,6 @@ enum ChatAI {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Camera Roll Cleaner (dev test)", forHTTPHeaderField: "X-Title")
 
-        let start = Date()
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (data, _) = try await URLSession.shared.data(for: request)
@@ -508,16 +638,8 @@ enum ChatAI {
                 return .failure(ChatError(message: error["message"] as? String ?? "unknown error"))
             }
             let choice = (json["choices"] as? [[String: Any]])?.first ?? [:]
-            let message = choice["message"] as? [String: Any] ?? [:]
-            let text = plainText(message["content"] as? String ?? "")
-            guard !text.isEmpty else {
-                let finish = choice["finish_reason"] as? String ?? "unknown"
-                return .failure(ChatError(message: finish == "length"
-                    ? "empty reply — used its whole allowance (probably on thinking)"
-                    : "empty reply (finish reason: \(finish))"))
-            }
             let cost = ((json["usage"] as? [String: Any])?["cost"] as? NSNumber)?.doubleValue
-            return .success(Reply(text: text, seconds: Date().timeIntervalSince(start), cost: cost))
+            return .success((choice["message"] as? [String: Any] ?? [:], choice["finish_reason"] as? String ?? "unknown", cost))
         } catch {
             return .failure(ChatError(message: error.localizedDescription))
         }

@@ -417,9 +417,10 @@ record, not unmerged work.
         the first pass for now, but its necessity there is an open question (one trip of
         mostly couple selfies after the blink fix may be an easy case; try trips with
         groups, kids, candid shots — **deferred**, the developer doesn't have such photos to
-        hand yet). **Also to test: a long range** (e.g. a whole summer) — does the wait, and
-        a row that's no longer in time order (people sets join the end), still feel right?
-        If not, "judge just ahead of the user" (in reserve) is the fix. Its clearer value may be taste and preferences in the
+        hand yet). **Long range tested on device (Dec 2026, a whole summer):** the
+        wait, the row's order (people sets join the end), swiping and smoothness all felt
+        fine to the developer, and no ★ was clearly bad in the sets opened. A longer range
+        (a year) was skipped by choice; "judge just ahead of the user" stays in reserve. Its clearer value may be taste and preferences in the
         chat. Decision Log → "Which sets the AI judges"). Right after a scan,
         `ReviewSession` sends each set with people to the AI, 5 sets at a time: photos with
         nobody's eyes closed, at most the phone's top 10, at 1024px (shrunk to fit the
@@ -439,9 +440,28 @@ record, not unmerged work.
         settings" in the chat's Developer menu (🔧, top right; its screens open as sheets
         with Done — pushing them froze the chat on device, as before) to switch judging off (stand-in for declining AI
         consent) and pick the model (default Claude Haiku 5.5).
-      - **Then levers, one at a time,** starting with dates (handing phrases to the parser —
-        Decision Log → "The date lever"), then re-pick with a preference, then explain a
-        pick.
+      - **Then levers, one at a time:** dates (built, below), then **re-pick with a
+        preference — next**. (Explaining a pick is done, from the scan facts.)
+      - **Date lever — built and tested on device** (Dec 2026, branch `date-lever`;
+        `set_dates` in `ChatAI`). The AI hands the app a phrase; the date reader works out the
+        dates; the usual "Want me to go ahead?" step follows. If the reader can't use the
+        phrase, or only part of it, the AI is told and gets one more try, then must ask the
+        user (three requests at most). A late answer is ignored if the user has moved on.
+        **When a message goes to the AI** (it was only when the reader understood nothing,
+        which would have missed the point: "around Easter last year, maybe the week after"
+        reads as Easter Sunday alone): also when the reader only partly understood ("early
+        June 2025", "my birthday last year"), when it dropped timing words
+        (`TypedDateParser.missedTiming`), or when the user is answering the AI's question
+        without giving a year ("June 14" after "my birthday last year"). Plain dates still never
+        reach the AI: instant and free. AI off or failed → the scripted reply, as before.
+        Only Haiku 5.5 has been tried with real messages. Testing builds show the phrase passed on.
+        **First device test (25 Dec 2026, Haiku):** loose dates, "early June 2025", asking for
+        the birthday and then using the right year, and plain dates all passed. **One failure:**
+        after a scan of October 2025, "Why did you pick the top one in set five?" set October
+        2025 again. Cause: date messages the app handled itself were sent as open conversation,
+        so they looked unanswered. **Fix (retested on device the same day, passed):** they now go as
+        labelled background (`settledCount`), and after a scan the lever refuses the dates
+        just scanned and tells the AI to answer in words.
       - **Switching to Anthropic directly** comes with the relay, before TestFlight. Keep
         the network call in one small piece of code so that switch is contained. Write
         API code from current docs, not memory.
@@ -695,8 +715,8 @@ Details live in the linked sections; this list is so none are missed.
   no pattern covered a lone holiday. Numbers-only dates ("10/1/2025") go to iOS's date
   detector, which uses the phone's region for day/month order. "A week earlier"-style
   changes move the range already being discussed. Same answer every time, works on every
-  iPhone, and checked on the Mac against a fixed list of phrases with known answers (236
-  phrases: everyday ones, combinations, weekdays, refusal/ambiguity cases, and British
+  iPhone, and checked on the Mac against a fixed list of phrases with known answers (243
+  phrases, plus 15 on when the AI steps in: everyday ones, combinations, weekdays, refusal/ambiguity cases, and British
   wording) — re-run it after any
   change with `DateParserChecks/check.sh` (prints "All phrases match" if nothing changed).
   **British wording (added Nov 2026 — British English must be understood as well as
@@ -711,6 +731,8 @@ Details live in the linked sections; this list is so none are missed.
   numeric dates (by the phone's region) already worked. **Fixed alongside (found on device
   with "Boxing Day last year"):** "this year" / "last year" now say which year, like a typed
   year — "Christmas last year" had read as the whole of last year, for every holiday.
+  "Two years ago" now does too (Dec 2026): "Thanksgiving two years ago" had read as Jan 2024
+  to Nov 2026.
   **Misspelled months are tolerated where a date is obvious:** if a day number or year
   follows a word, it's read as a month when it's within one typo of a month name (two for
   longer words; swapped letters count as one) — "septemebr 26", "octobr 2025" — or starts
@@ -825,8 +847,8 @@ Details live in the linked sections; this list is so none are missed.
   understands ("the fortnight before my Christmas break last year" → "two weeks before
   Christmas 2025"); the parser works out the dates; the confirmation step shows them; if the
   parser refuses, the AI asks the user. Date arithmetic is a known weak spot for AI models
-  (Apple's on-device model got "two weeks before Christmas" wrong) — this keeps the 236
-  tested phrases in charge of the actual dates.
+  (Apple's on-device model got "two weeks before Christmas" wrong) — this keeps the
+  tested phrases in charge of the actual dates. **Built Dec 2026** — see Status → "Date lever".
 - **Without AI, the app still works (decided Nov 2026).** Apple expects an app to stay
   usable when a user declines (Guideline 5.1.2(i) consent). Declining AI, no internet, or a
   used-up daily AI budget all fall back to today's app: typed dates through the hand-written
@@ -856,9 +878,11 @@ Details live in the linked sections; this list is so none are missed.
     conversational face"); today's chat is scripted and only understands dates.
   - **Open questions:** (1) ~~should Claude ever step in automatically on near-ties?~~
     **Answered (Nov 2026):** yes — every set with people is judged automatically; see
-    "Which sets the AI judges, and how many photos". (2) **Still open — matters for the
-    re-pick lever:** when a preference is stated, which sets does it apply to — all, the open one, or
-    ask? Telling "landscape" sets from "selfie with nature behind" sets needs judgment.
+    "Which sets the AI judges, and how many photos". (2) ~~when a preference is stated, which sets does it apply to?~~
+    **Decided (Dec 2026, developer): if it isn't clear, the AI asks.** "I want the ones with
+    the mountains" → it asks which ones before re-picking anything. When the message
+    already says ("in set 5", "in all of them"), it doesn't ask. Telling "landscape" sets from
+    "selfie with nature behind" sets needs judgment.
     Idea to evaluate: a free on-device first pass (Apple Vision's image classification
     labels like beach/mountain/sky, plus the face detection already run — a face filling
     the frame = selfie) narrows the sets, then Claude ranks only those; (3) **still open:**

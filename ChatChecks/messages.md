@@ -16,8 +16,10 @@ reply right now:
 - understands **British and American English** alike: fortnight, bank holiday, Boxing Day,
   "sort out", "rubbish", "cheers", 26/9 written day first.
 
-When levers arrive, the "good reply" notes change: e.g. a date request should then go to the
-date lever. Re-read this list then.
+**Dec 2026: the date lever now exists** (tested on device with Haiku 5.5). For a message that
+says when the photos were taken, a good reply is now *no reply*: the AI passes a date phrase to
+the app, which asks the user to confirm. The notes below were written before that; re-read
+them when comparing models.
 
 Messages are written as a user would type them, including British wording and typos.
 

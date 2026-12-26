@@ -86,9 +86,7 @@ enum TypedDateParser {
     /// - Parameter current: The range already being discussed, if any —
     ///   needed for "a week earlier" and the like.
     static func reading(of input: String, current: DateInterval? = nil, now: Date = .now, calendar: Calendar = .current) -> Reading {
-        let typed = britishToPlain(input.lowercased().replacingOccurrences(of: "\u{2019}", with: "'"))
-        var scan = Scan(fixingMonthTypos(in: yearWordsAsNumbers(typed, now: now, calendar: calendar)))
-        dropAmbiguousWords(&scan)
+        var scan = prepared(input, now: now, calendar: calendar)
 
         if scan.peek(#"\b(?:a few|several|some|some time|sometime|a while|a bit|a little while)\s+(?:(?:days?|weeks?|months?|years?|"# + weekdayNames + #")s?\s+)?ago\b"#) != nil {
             return .vague
@@ -114,6 +112,15 @@ enum TypedDateParser {
         }
     }
 
+    /// The message tidied up, ready for the rules: British wording, typed-out
+    /// years and month typos rewritten, and non-date uses of "may" etc. gone.
+    private static func prepared(_ input: String, now: Date, calendar: Calendar) -> Scan {
+        let typed = britishToPlain(input.lowercased().replacingOccurrences(of: "\u{2019}", with: "'"))
+        var scan = Scan(fixingMonthTypos(in: yearWordsAsNumbers(typed, now: now, calendar: calendar)))
+        dropAmbiguousWords(&scan)
+        return scan
+    }
+
     /// British wording the rules below don't otherwise know, rewritten as
     /// its plain equivalent before anything is read: "fortnight" is "two
     /// weeks", so "the fortnight before Christmas", "the last fortnight",
@@ -129,12 +136,27 @@ enum TypedDateParser {
     /// Day last year" = Boxing Day 2025, "summer last year" = summer 2025.
     /// (Read as a period of their own, they had turned "Christmas last year"
     /// into the whole of last year.) On their own they still mean the whole
-    /// year, as before.
+    /// year, as before. "Two years ago" works the same way: "Thanksgiving two
+    /// years ago" had read as nearly three years, from January 2024.
     private static func yearWordsAsNumbers(_ text: String, now: Date, calendar: Calendar) -> String {
         let thisYear = calendar.component(.year, from: now)
         return text
             .replacingOccurrences(of: #"\bthis\s+year(?:'s)?\b"#, with: String(thisYear), options: .regularExpression)
             .replacingOccurrences(of: #"\b(?:last|previous)\s+year(?:'s)?\b"#, with: String(thisYear - 1), options: .regularExpression)
+            .replacingYearsAgo { count($0).map { String(thisYear - $0) } }
+    }
+
+    /// Timing words the reader dropped without using them: "around Easter
+    /// last year, maybe the week after" reads as Easter Sunday alone. The
+    /// reading is still the best the rules can do, but it probably isn't
+    /// what was meant — so when AI is available, the chat lets it reword the
+    /// message first (the date lever). Other leftover words don't count:
+    /// "listen for the dates, not the sentence" still holds.
+    static func missedTiming(in input: String, current: DateInterval? = nil, now: Date = .now, calendar: Calendar = .current) -> Bool {
+        var scan = prepared(input, now: now, calendar: calendar)
+        if let current, shift(scan, current: current, calendar: calendar) != nil { return false }
+        _ = read(&scan, current: nil, calendar: calendar, now: now)
+        return scan.peek(#"\b(?:around|after|before|since|ago|start|beginning|end|early|mid|middle|late|half|following|either side|except)\b"#) != nil
     }
 
     /// Everyday words that don't change the meaning of a date request —
@@ -918,6 +940,22 @@ enum TypedDateParser {
 /// The text being read, with each recognized piece blanked out as it's
 /// taken — so later rules only see what's left, and anything left at the
 /// end shows what wasn't understood.
+private extension String {
+    /// Replaces "two years ago" with whatever `year` makes of "two" (left
+    /// alone if that's nothing).
+    func replacingYearsAgo(with year: (String) -> String?) -> String {
+        let pattern = #"\b(a couple of|a couple|an?|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\s+years?\s+ago\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return self }
+        var result = self
+        for match in regex.matches(in: self, range: NSRange(startIndex..., in: self)).reversed() {
+            guard let whole = Range(match.range, in: self), let amount = Range(match.range(at: 1), in: self),
+                  let replacement = year(String(self[amount])) else { continue }
+            result.replaceSubrange(whole, with: replacement)
+        }
+        return result
+    }
+}
+
 private struct Scan {
     private(set) var text: String
 

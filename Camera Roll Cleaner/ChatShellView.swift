@@ -6,8 +6,9 @@
 //  (typed or via calendar), confirming it, running the real on-device
 //  clustering engine, and showing a results summary. That flow is
 //  scripted. In debug builds, a typed message the date reader can't
-//  understand is answered by the AI instead of a fixed reply (no levers
-//  yet — it can talk but not act; see PROJECT_BRIEF.md).
+//  understand goes to the AI instead of getting a fixed reply. The AI can
+//  talk, or hand the app a clearer date phrase (its only lever so far; see
+//  PROJECT_BRIEF.md) — which the user confirms like any typed dates.
 //
 
 import Combine
@@ -59,6 +60,11 @@ final class ChatViewModel: ObservableObject {
     private var latestScanRange: DateInterval?
     /// The latest scan's facts when it found no sets (no review to ask).
     private var latestScanSummary: String?
+    /// How many messages the app has already dealt with itself (dates read
+    /// back, a scan run). The chat AI gets those as background only. Sent as
+    /// open conversation, "October 2025, let's scan that" looked unanswered,
+    /// so when asked about set 5 the AI set October again (found on device).
+    private var settledCount = 0
 
     init() {
         showGreeting()
@@ -124,6 +130,7 @@ final class ChatViewModel: ObservableObject {
         stage = .awaitingDateEntryMethod
         append(.assistant, .text("No problem — let's try again."))
         append(.assistant, .dateEntryChoice)
+        settledCount = messages.count
     }
 
     func sendDraft() {
@@ -154,7 +161,21 @@ final class ChatViewModel: ObservableObject {
         }
 
         // currentRange lets follow-ups like "a week earlier" adjust it.
-        switch TypedDateParser.reading(of: text, current: currentRange) {
+        let reading = TypedDateParser.reading(of: text, current: currentRange)
+        if reading == .notUnderstood, RescanRequest.matches(text), let range = latestScanRange {
+            rescan(range)
+            return
+        }
+        #if DEBUG
+        if needsAI(text, reading: reading), askAI(otherwise: { [weak self] in self?.act(on: reading, text: text) }) { return }
+        #endif
+        act(on: reading, text: text)
+    }
+
+    /// The scripted response to what the date reader made of some words —
+    /// typed by the user, or a phrase the AI handed over (the date lever).
+    private func act(on reading: TypedDateParser.Reading, text: String) {
+        switch reading {
         case .range(let interval):
             confirmDates(interval)
 
@@ -162,6 +183,7 @@ final class ChatViewModel: ObservableObject {
             stage = .choosingBetween([first, second])
             append(.assistant, .text("\"\(text)\" could mean either of these — which did you mean?"))
             append(.assistant, .rangeChoice([first, second]))
+            settledCount = messages.count
 
         case .unsure(let interval):
             stage = .choosingBetween([interval])
@@ -174,13 +196,6 @@ final class ChatViewModel: ObservableObject {
             stage = .awaitingDateEntryMethod
 
         case .notUnderstood:
-            if RescanRequest.matches(text), let range = latestScanRange {
-                rescan(range)
-                return
-            }
-            #if DEBUG
-            if askAI() { return }
-            #endif
             replyNotUnderstood()
         }
     }
@@ -212,27 +227,65 @@ final class ChatViewModel: ObservableObject {
     }
 
     #if DEBUG
-    /// Hands the conversation to the AI for a reply. Returns false (so the
-    /// fixed reply is used) when AI chat is switched off or there's no key.
-    /// The AI only talks; the buttons stay the way to act, so before any
-    /// dates are chosen the date buttons are shown again after its reply.
-    private func askAI() -> Bool {
+    /// Whether the AI should see a message before the date reader's answer
+    /// is used. Plain dates never need it: they stay instant and free. It's
+    /// for messages the reader couldn't read, only partly read ("early June
+    /// 2025", "my birthday last year"), or read while dropping timing words
+    /// ("around Easter last year, maybe the week after"), and for answers to
+    /// a question the AI just asked — it knows "June 14" is about last
+    /// year's birthday; the reader doesn't. A typed year settles it.
+    private func needsAI(_ text: String, reading: TypedDateParser.Reading) -> Bool {
+        switch reading {
+        case .notUnderstood, .unsure: return true
+        case .vague, .either: return false
+        case .range:
+            if TypedDateParser.missedTiming(in: text, current: currentRange) { return true }
+            let hasYear = text.range(of: #"\b(19|20)\d\d\b"#, options: .regularExpression) != nil
+            return !hasYear && isAnsweringAI
+        }
+    }
+
+    /// Whether the AI's reply just before the latest message asked something.
+    private var isAnsweringAI: Bool {
+        for message in messages.dropLast().reversed() {
+            switch message.content {
+            case .dateEntryChoice: continue // the date buttons follow its replies
+            case .aiReply(let text, _): return text.contains("?")
+            default: return false
+            }
+        }
+        return false
+    }
+
+    /// Hands the conversation to the AI. Returns false when AI chat is
+    /// switched off or there's no key; `otherwise` (the scripted response)
+    /// is for when the request fails. The AI either talks, or hands over a
+    /// date phrase, which goes through the same steps as typed dates. Before
+    /// any dates are chosen, the date buttons are shown again after it talks.
+    private func askAI(otherwise: @escaping () -> Void) -> Bool {
         guard AIJudgeSettings.chatIsOn, let key = OpenRouterKey.load() else { return false }
         // What the user typed and what the AI said, kept apart from the
         // app's own scripted messages (see ChatAI.reply for why).
-        let history: [(fromUser: Bool, text: String)] = messages.compactMap { message in
-            switch message.content {
-            case .text(let text) where message.sender == .user: return (true, text)
-            case .aiReply(let text, _) where !text.isEmpty: return (false, text)
-            default: return nil
+        func conversation(_ part: ArraySlice<ChatMessage>) -> [(fromUser: Bool, text: String)] {
+            part.compactMap { message in
+                switch message.content {
+                case .text(let text) where message.sender == .user: return (true, text)
+                case .aiReply(let text, _) where !text.isEmpty: return (false, text)
+                default: return nil
+                }
             }
         }
+        // The latest message is always open, whatever has been settled.
+        let settled = min(settledCount, messages.count - 1)
+        let history = conversation(messages[settled...])
+        let earlier = Array(conversation(messages[..<settled]).suffix(6))
         let appMessages: [String] = messages.compactMap { message in
             if case .text(let text) = message.content, message.sender == .assistant { return text }
             return nil
         }.suffix(3)
         let askedAt = stage
         let model = AIJudgeSettings.chatModel
+        let range = currentRange
         let thinking = ChatMessage(sender: .assistant, content: .aiThinking)
         messages.append(thinking)
         isAIThinking = true
@@ -240,14 +293,26 @@ final class ChatViewModel: ObservableObject {
         Task {
             let facts = latestReview.flatMap { review in latestScanRange.map { review.chatFacts(dateRange: Self.describe($0)) } }
                 ?? latestScanSummary
-            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, appMessages: appMessages, scanFacts: facts)
+            let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, earlier: earlier, currentRange: range, currentDates: range.map(Self.describe), appMessages: appMessages, scanFacts: facts)
             let name = model.split(separator: "/").last.map(String.init) ?? model
             messages.removeAll { $0.id == thinking.id }
             isAIThinking = false
+            // The buttons stay tappable while the AI thinks. If the user has
+            // moved on (started the scan, opened the calendar), a late
+            // answer must not change the dates under them.
+            let movedOn = stage != askedAt || isShowingCalendar
             switch result {
             case .success(let reply):
                 let cost = reply.cost.map { " · $" + String(format: "%.5f", $0) } ?? ""
-                append(.assistant, .aiReply(reply.text, info: "Testing: \(name) · \(String(format: "%.1f", reply.seconds))s\(cost)"))
+                let info = "Testing: \(name) · \(String(format: "%.1f", reply.seconds))s\(cost)"
+                if let dates = reply.dates {
+                    if movedOn { return }
+                    append(.assistant, .aiReply("", info: info + " · passed on \"\(dates.phrase)\""))
+                    act(on: dates.reading, text: dates.phrase)
+                    return
+                }
+                append(.assistant, .aiReply(reply.text, info: info))
+                if movedOn { return }
                 switch stage {
                 case .awaitingDateEntryMethod, .awaitingTypedDates, .awaitingPickedDates:
                     append(.assistant, .dateEntryChoice)
@@ -256,7 +321,7 @@ final class ChatViewModel: ObservableObject {
                     break
                 }
             case .failure(let error):
-                replyNotUnderstood()
+                if !movedOn { otherwise() }
                 append(.assistant, .aiReply("", info: "Testing: \(name) reply failed — \(error.message)"))
             }
         }
@@ -275,11 +340,13 @@ final class ChatViewModel: ObservableObject {
         let formatted = Self.describe(interval)
         append(.assistant, .text("Got it — I'm looking at \(formatted). Want me to go ahead?"))
         append(.assistant, .confirmationChoice)
+        settledCount = messages.count
     }
 
     func confirmAndRunClustering(announce: Bool = true) async {
         guard case .confirmingDates(let interval) = stage else { return }
         stage = .clustering
+        defer { settledCount = messages.count }
         if announce {
             append(.assistant, .text("Scanning now — this can take a moment."))
         }

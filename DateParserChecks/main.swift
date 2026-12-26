@@ -77,7 +77,12 @@ let british: [String] = [
  "Bonfire Night last year", "summer last year", "first week of last year", "last year", "October last year",
 ]
 
-for (t, c) in cases + (combinations + refusals + weekdays + british).map({ ($0, nil) }) {
+// "Two years ago" says which year (Dec 2026): "Thanksgiving two years ago"
+// had read as nearly three years.
+let yearsAgo: [String] = ["Thanksgiving two years ago", "summer 2 years ago", "Easter a year ago",
+ "a week after Easter two years ago", "two years ago", "a couple of years ago", "a few years ago"]
+
+for (t, c) in cases + (combinations + refusals + weekdays + british + yearsAgo).map({ ($0, nil) }) {
   func show(_ r: DateInterval) -> String { f.string(from: r.start, to: r.end.addingTimeInterval(-1)) }
   let res: String
   switch TypedDateParser.reading(of: t, current: c, now: now, calendar: cal) {
@@ -88,4 +93,20 @@ for (t, c) in cases + (combinations + refusals + weekdays + british).map({ ($0, 
   case .notUnderstood: res = "— (not understood)"
   }
   print((t + (c == nil ? "" : "  [current: Oct 1–4 2025]")).padding(toLength: 56, withPad: " ", startingAt: 0), res)
+}
+
+// The date lever (Dec 2026): which readings dropped timing words, so the chat
+// lets the AI reword the message first. "AI" = goes to the AI, "plain" = doesn't.
+let timing: [String] = [
+ // should go to the AI
+ "that trip we took around Easter last year, maybe the week after", "a few days either side of Halloween",
+ "from Easter to the end of April 2025",
+ // plain dates, and the forms the AI itself is told to use, must not
+ "let's search Sep 26 to Oct 4 2025", "the wedding weekend of June 14 2025", "Oct 1-4 2025",
+ "June 14, 2025", "the week after Easter 2025", "two weeks before Christmas 2025", "a week around Halloween 2025",
+ "the weekend after Oct 4, 2025", "first 10 days of June 2025", "last week of August 2025",
+ "last Monday of May 2025", "Easter 2025 to April 30, 2025",
+]
+for t in timing {
+  print(("[timing] " + t).padding(toLength: 75, withPad: " ", startingAt: 0), TypedDateParser.missedTiming(in: t, now: now, calendar: cal) ? "AI" : "plain")
 }
