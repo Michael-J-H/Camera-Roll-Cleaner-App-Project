@@ -148,7 +148,8 @@ struct DuplicateSetsRow: View {
             let judged = review.aiFinished - review.aiFailed
             let failed = review.aiFailed > 0 ? " · \(review.aiFailed) failed, phone's pick kept" : ""
             let held = waiting > 0 ? " · \(waiting) waiting for a better connection" : ""
-            Text("Testing: \(AIJudgeSettings.model) judged \(judged) of \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people\(failed)\(held) · $\(String(format: "%.4f", review.aiSpent))")
+            let offline = review.aiOffline.isEmpty ? "" : " · \(review.aiOffline.count) waiting to go online"
+            Text("Testing: \(AIJudgeSettings.model) judged \(judged) of \(review.aiTotal) set\(review.aiTotal == 1 ? "" : "s") with people\(failed)\(held)\(offline) · $\(String(format: "%.4f", review.aiSpent))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

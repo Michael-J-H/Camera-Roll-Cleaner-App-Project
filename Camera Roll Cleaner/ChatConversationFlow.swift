@@ -39,6 +39,19 @@ enum ChangeDatesRequest {
     }
 }
 
+/// Asking to run the last scan again ("scan again", "try again", "let's do
+/// the same scan again") — re-runs the dates already confirmed, e.g. after
+/// coming back online. On device, "Let's do the same scan again" only got
+/// a redirect, because nothing understood it.
+enum RescanRequest {
+    private static let pattern =
+        #"\b(re-?scan|re-?run|redo|scan (it |that |this |them )?again|try (it |that )?again|run (it|that|the scan|this) again|(the )?same scan|do (it|the scan|the same scan) again)\b"#
+
+    static func matches(_ input: String) -> Bool {
+        input.lowercased().range(of: pattern, options: .regularExpression) != nil
+    }
+}
+
 /// Loose match on common ways of typing "yes". Only used as a convenience at
 /// the confirm-before-scanning step — the primary path there is a tappable
 /// button, since parsing free text is too unreliable to be the only way to

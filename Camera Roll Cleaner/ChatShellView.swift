@@ -57,6 +57,8 @@ final class ChatViewModel: ObservableObject {
     /// and dates — what the chat AI is told about when asked about picks.
     private var latestReview: ReviewSession?
     private var latestScanRange: DateInterval?
+    /// The latest scan's facts when it found no sets (no review to ask).
+    private var latestScanSummary: String?
 
     init() {
         showGreeting()
@@ -172,11 +174,24 @@ final class ChatViewModel: ObservableObject {
             stage = .awaitingDateEntryMethod
 
         case .notUnderstood:
+            if RescanRequest.matches(text), let range = latestScanRange {
+                rescan(range)
+                return
+            }
             #if DEBUG
             if askAI() { return }
             #endif
             replyNotUnderstood()
         }
+    }
+
+    /// "Scan again": runs the dates already confirmed once more — no need to
+    /// confirm them again.
+    private func rescan(_ range: DateInterval) {
+        append(.assistant, .text("Sure — scanning \(Self.describe(range)) again."))
+        stage = .confirmingDates(range)
+        currentRange = range
+        Task { await confirmAndRunClustering(announce: false) }
     }
 
     /// The fixed reply when the date reader couldn't understand a message —
@@ -224,6 +239,7 @@ final class ChatViewModel: ObservableObject {
 
         Task {
             let facts = latestReview.flatMap { review in latestScanRange.map { review.chatFacts(dateRange: Self.describe($0)) } }
+                ?? latestScanSummary
             let result = await ChatAI.reply(model: model, key: key, stage: askedAt, history: history, appMessages: appMessages, scanFacts: facts)
             let name = model.split(separator: "/").last.map(String.init) ?? model
             messages.removeAll { $0.id == thinking.id }
@@ -261,10 +277,18 @@ final class ChatViewModel: ObservableObject {
         append(.assistant, .confirmationChoice)
     }
 
-    func confirmAndRunClustering() async {
+    func confirmAndRunClustering(announce: Bool = true) async {
         guard case .confirmingDates(let interval) = stage else { return }
         stage = .clustering
-        append(.assistant, .text("Scanning now — this can take a moment."))
+        if announce {
+            append(.assistant, .text("Scanning now — this can take a moment."))
+        }
+        // Whatever this scan finds replaces what the chat AI knows about
+        // the last one — it once described an older scan's 28 sets after a
+        // newer scan had found nothing.
+        latestScanRange = interval
+        latestReview = nil
+        latestScanSummary = nil
 
         let result = await PhotoClusterEngine.run(in: interval)
 
@@ -286,7 +310,14 @@ final class ChatViewModel: ObservableObject {
             + ", so \(result.failedAssets.count == 1 ? "it wasn't" : "they weren't") checked."
             + (notDownloaded > 0 ? " Check your connection and scan again to include them." : "")
 
-        if result.duplicateClusters.isEmpty {
+        if result.totalScanned == 0 {
+            // Seen on device right after Airplane Mode went off: the same
+            // dates found 0 photos, then 136 a minute later. Don't call that
+            // "no duplicates".
+            latestScanSummary = "Latest scan: \(formatted). No photos were found for those dates."
+            append(.assistant, .text("I couldn't find any photos from \(formatted). If you're sure there are some, try again in a moment — just type \"scan again\"."))
+        } else if result.duplicateClusters.isEmpty {
+            latestScanSummary = "Latest scan: \(formatted). Looked through \(result.totalScanned) photos and found no duplicate sets."
             if let missedNote {
                 append(.assistant, .text("I looked through \(result.totalScanned) photos from \(formatted). \(missedNote.prefix(1).uppercased() + missedNote.dropFirst()) I didn't find duplicates among the rest."))
             } else {
@@ -306,7 +337,6 @@ final class ChatViewModel: ObservableObject {
                 self?.append(.assistant, .text(message))
             }
             latestReview = review
-            latestScanRange = interval
             append(.assistant, .clusterResults(result, dateRange: interval, review: review))
             if let missedNote {
                 append(.assistant, .text("Heads up: " + missedNote))

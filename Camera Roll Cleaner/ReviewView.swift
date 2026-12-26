@@ -105,8 +105,32 @@ final class ReviewSession: ObservableObject {
         if !waitingForConnection.isEmpty {
             let n = waitingForConnection.count
             onNotice?("Your connection isn't strong enough to reach iCloud right now, so some photos may not be available to the app or may appear in low quality. Picks in \(n) set\(n == 1 ? "" : "s") may change once your connection improves — I'll update them automatically when it does.")
+        }
+        #if DEBUG
+        if !aiOffline.isEmpty {
+            let n = aiOffline.count
+            onNotice?("You're offline right now, so the picks in \(Self.spelled(n)) set\(n == 1 ? " were" : "s were") made on the phone. I'll update them automatically once you're back online.")
+        }
+        #endif
+        if somethingWaitsForConnection {
             await waitForBetterConnection()
         }
+    }
+
+    /// Sets still waiting on the connection: photos that wouldn't download,
+    /// or (testing builds) AI judgments that couldn't reach the internet.
+    private var somethingWaitsForConnection: Bool {
+        #if DEBUG
+        return !waitingForConnection.isEmpty || !aiOffline.isEmpty
+        #else
+        return !waitingForConnection.isEmpty
+        #endif
+    }
+
+    /// "two", not "2", in chat messages — words up to nine, digits after.
+    static func spelled(_ n: Int) -> String {
+        let words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+        return words.indices.contains(n) ? words[n] : "\(n)"
     }
 
     private var settleQueue: [PhotoCluster] = []
@@ -157,25 +181,34 @@ final class ReviewSession: ObservableObject {
     /// Once a minute, tries one download; when it works, re-checks every set
     /// still on previews and says what changed. Gives up after an hour.
     private func waitForBetterConnection() async {
-        for _ in 0..<60 where !waitingForConnection.isEmpty {
+        for _ in 0..<60 where somethingWaitsForConnection {
             try? await Task.sleep(for: .seconds(60))
-            guard let waiting = sets.first(where: { waitingForConnection.contains($0.id) }),
-                  let probe = waiting.members.first(where: \.isPreviewOnly) else { return }
-            guard await PhotoLoading.download(probe.asset, targetSize: CGSize(width: 512, height: 512)).image != nil else { continue }
-            connectionTrouble = false
-            let pending = sets.filter { waitingForConnection.contains($0.id) }
-            let before = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, topPick(in: $0)?.localIdentifier) })
-            for set in pending {
-                await settle(set)
-            }
-            if waitingForConnection.isEmpty {
-                let changed = pending.filter { topPick(in: $0)?.localIdentifier != before[$0.id] ?? nil }.count
-                let which = pending.count == 1 ? "that set" : "those \(pending.count) sets"
-                let outcome = changed == 0 ? " — the picks stayed the same."
-                    : pending.count == 1 ? " and updated its pick."
-                    : " and updated the pick\(changed == 1 ? "" : "s") in \(changed) of them."
-                onNotice?("Your connection's better now, so I've rechecked \(which) with the full photos" + outcome)
-            }
+            await recheckPhotosIfOnline()
+            #if DEBUG
+            await rejudgeIfOnline()
+            #endif
+        }
+    }
+
+    /// Tries one download; if it works, re-checks every set still on
+    /// previews and says what changed.
+    private func recheckPhotosIfOnline() async {
+        guard let waiting = sets.first(where: { waitingForConnection.contains($0.id) }),
+              let probe = waiting.members.first(where: \.isPreviewOnly) else { return }
+        guard await PhotoLoading.download(probe.asset, targetSize: CGSize(width: 512, height: 512)).image != nil else { return }
+        connectionTrouble = false
+        let pending = sets.filter { waitingForConnection.contains($0.id) }
+        let before = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, topPick(in: $0)?.localIdentifier) })
+        for set in pending {
+            await settle(set)
+        }
+        if waitingForConnection.isEmpty {
+            let changed = pending.filter { topPick(in: $0)?.localIdentifier != before[$0.id] ?? nil }.count
+            let which = pending.count == 1 ? "that set" : "those \(pending.count) sets"
+            let outcome = changed == 0 ? " — the picks stayed the same."
+                : pending.count == 1 ? " and updated its pick."
+                : " and updated the pick\(changed == 1 ? "" : "s") in \(changed) of them."
+            onNotice?("Your connection's better now, so I've rechecked \(which) with the full photos" + outcome)
         }
     }
 
@@ -341,8 +374,33 @@ final class ReviewSession: ObservableObject {
         let photos = ranked(set).filter { ($0.blinkCheck?.blinking ?? 0) == 0 }.prefix(10).map(\.asset)
         guard photos.count >= 2 else { return }
         aiWaitingForConnection.remove(set.id)
+        aiOffline.remove(set.id)
         await judge(set, photos: Array(photos), model: judgeModel, key: key)
-        aiFinished += 1
+        if !aiOffline.contains(set.id) { aiFinished += 1 }
+    }
+
+    /// Sets whose AI judgment couldn't reach the internet — re-run once it
+    /// can (see waitForBetterConnection).
+    @Published private(set) var aiOffline: Set<UUID> = []
+
+    /// Tries the first waiting judgment; if it gets through, runs the rest
+    /// and says what changed.
+    private func rejudgeIfOnline() async {
+        let pending = sets.filter { aiOffline.contains($0.id) }
+        guard let first = pending.first else { return }
+        let before = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, topPick(in: $0)?.localIdentifier) })
+        await judgeIfNeeded(first)
+        guard !aiOffline.contains(first.id) else { return } // still offline
+        for set in pending.dropFirst() {
+            await judgeIfNeeded(set)
+        }
+        guard aiOffline.isEmpty else { return }
+        let changed = pending.filter { topPick(in: $0)?.localIdentifier != before[$0.id] ?? nil }.count
+        let which = pending.count == 1 ? "that set" : "those \(Self.spelled(pending.count)) sets"
+        let outcome = changed == 0 ? " — the picks stayed the same."
+            : pending.count == 1 ? " and updated its pick."
+            : " and updated the pick\(changed == 1 ? "" : "s") in \(Self.spelled(changed)) of them."
+        onNotice?("You're back online, so I've rechecked \(which)" + outcome)
     }
 
     private func judge(_ set: PhotoCluster, photos: [PHAsset], model: String, key: String) async {
@@ -354,6 +412,9 @@ final class ReviewSession: ObservableObject {
         }
         let outcome = await OpenRouterClient.ask(model: model, key: key, images: prepared.jpegs, preference: "")
         switch outcome {
+        case .offline:
+            aiOffline.insert(set.id)
+            aiNotes[set.id] = "AI couldn't run — you're offline. Phone's pick for now; the AI will look once you're back online."
         case .failed(let message):
             aiNotes[set.id] = "AI failed — phone's pick kept. \(message)"
             aiFailed += 1

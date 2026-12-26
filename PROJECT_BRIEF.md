@@ -584,6 +584,28 @@ Details live in the linked sections; this list is so none are missed.
   those N sets with the full photos — the picks stayed the same." / "…and updated the pick(s)
   in X of them.". Not covered yet: a connection that drops later, while someone is viewing
   photos after a good scan (the viewer then shows previews without a message).
+- **Small follow-ups from the Dec 2026 device tests (built; developer confirmed on device,
+  Dec 2026, except the 0-photo message, which is hard to trigger on purpose):**
+  - **"Scan again"** — "scan again", "try again", "rescan", "run it again", "do it again",
+    "(the) same scan" re-run the last confirmed dates without asking again (`RescanRequest`).
+    On device, "Let's do the same scan again" only got a redirect.
+  - **A scan that finds 0 photos** says "I couldn't find any photos from … If you're sure
+    there are some, try again in a moment — just type "scan again"." instead of "didn't find
+    any duplicates". Seen on device right after Airplane Mode went off (0, then 136 a minute
+    later — likely the library briefly unavailable while iOS reconnected; unconfirmed).
+  - **The chat AI always gets the latest scan's facts** — including a scan that found nothing.
+    It had described an older scan's 28 sets after a newer one found 0.
+  - **AI judgments that can't reach the internet** (testing builds) are no longer counted as
+    failures: one message — "You're offline right now, so the picks in two sets were made on
+    the phone. I'll update them automatically once you're back online." (numbers one to nine
+    spelled out, developer's call) — then, in the same once-a-minute check, they're re-run;
+    the follow-up reads "You're back online, so I've rechecked those two sets — the picks
+    stayed the same." / "…and updated the pick in one of them." Tested in Airplane Mode on
+    Sep 26 – Oct 4, 2025: 11 sets waited, then all 11 were judged after reconnecting and the
+    picks stayed the same.
+  - **Seen in the same test, not fixed yet:** the chat AI's reply showed raw asterisks
+    ("**28 duplicate sets**"), and told the user to "use the scan option in the app", which
+    doesn't exist — scans start by typing dates or "scan again" in the chat.
 - **Small on-phone copies are normal for users — design around them (Nov 2026).** Most
   iPhone users have "Optimise iPhone Storage" on, so many photos exist on the phone only as
   small copies (on the developer's phone, 79 of 136 photos, the smallest 120px). With the

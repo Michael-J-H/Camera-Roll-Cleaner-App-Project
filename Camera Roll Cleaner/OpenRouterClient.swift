@@ -45,6 +45,8 @@ enum OpenRouterClient {
     enum Outcome: Equatable {
         case answered(Answer)
         case failed(String)
+        /// Couldn't reach the internet at all — retried once back online.
+        case offline(String)
 
         var answer: Answer? {
             if case .answered(let a) = self { return a }
@@ -275,8 +277,16 @@ enum OpenRouterClient {
                                     reason: parsed["reason"] as? String ?? "",
                                     seconds: seconds, cost: cost, inputTokens: inputTokens, outputTokens: outputTokens))
         } catch {
-            return .failed(error.localizedDescription)
+            return isOffline(error) ? .offline(error.localizedDescription) : .failed(error.localizedDescription)
         }
+    }
+
+    /// The request never reached the internet (no connection, Airplane Mode,
+    /// a network that won't connect) — worth retrying once back online.
+    static func isOffline(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        return [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+                .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut].contains(error.code)
     }
 }
 

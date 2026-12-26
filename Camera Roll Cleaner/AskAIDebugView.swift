@@ -326,7 +326,7 @@ struct AskAIDebugView: View {
                     ProgressView()
                     Text("Asking…").foregroundStyle(.secondary)
                 }
-            case .failed(let message):
+            case .failed(let message), .offline(let message):
                 Text(message).font(.footnote).foregroundStyle(.red)
             case .answered(let answer):
                 HStack(alignment: .top, spacing: 10) {
